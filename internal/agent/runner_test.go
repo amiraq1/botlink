@@ -969,6 +969,51 @@ func TestRunnerBudgetDoesNotSelfBlockAndStillEnforcesCaps(t *testing.T) {
 			t.Errorf("usage = %+v", usage)
 		}
 	})
+
+	t.Run("partial provider usage stays unknown and blocks the budget", func(t *testing.T) {
+		f := newFixture(t)
+		// The price and budget are chosen so a wrongly-zero cost would pass the
+		// gate: only the unknown cost can block the next run.
+		f.setPrice(1_000_000, 0)
+		budget := int64(100_000_000)
+		f.updateBudget(&budget)
+		f.advanceToManaged()
+		fp := &fakeProvider{}
+		fp.SetHandler(func(context.Context, *http.Request) (*http.Response, error) {
+			return jsonResponse(`{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"رد ناقص"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10}}`), nil
+		})
+		clock := &testClock{now: f.now}
+		r := f.runner(fp, clock, 90_000, 2)
+		defer r.Close()
+		r.Tick(context.Background())
+		first := waitRuns(t, f, 1)[0]
+		done := waitTerminal(t, f, first.ID, store.AgentRunCompleted)
+		if done.CostMicros != nil || done.CostBasis == "usage" {
+			t.Fatalf("partial usage recorded a cost: %v basis=%s", done.CostMicros, done.CostBasis)
+		}
+		if done.PromptTokens != nil || done.CompletionTokens != nil || done.TotalTokens != nil {
+			t.Errorf("partial usage recorded token counts: %v/%v/%v",
+				done.PromptTokens, done.CompletionTokens, done.TotalTokens)
+		}
+
+		usage, err := f.st.GetManagedAgentUsage(context.Background(), f.agent.ID, f.now)
+		if err != nil {
+			t.Fatalf("usage: %v", err)
+		}
+		if usage.CostKnown || usage.BudgetState != store.BudgetUnknown ||
+			!usage.BudgetBlocked || usage.BudgetBlockReason != store.BudgetReasonUnknown {
+			t.Errorf("usage = %+v", usage)
+		}
+
+		d := f.advanceToManaged()
+		next, created, err := f.st.EnsureAgentRun(context.Background(), d.Group.ID, f.agent.BotID, f.now)
+		if err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
+		if next != nil || created {
+			t.Fatalf("a new paid run was allowed while the cost is unknown: %+v", next)
+		}
+	})
 }
 
 func TestRunnerIgnoresGroupsWithoutAManagedTurn(t *testing.T) {

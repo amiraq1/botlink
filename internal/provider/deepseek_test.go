@@ -65,6 +65,41 @@ func TestChatCompletionRequestShapeAndResponse(t *testing.T) {
 	}
 }
 
+func TestChatCompletionTreatsPartialUsageAsUnknown(t *testing.T) {
+	// A usage block that omits any documented counter must not be recorded as
+	// usage: a zero-valued missing field would look like a known zero cost and
+	// let the daily budget gate admit more paid runs.
+	cases := []struct {
+		name  string
+		usage string
+	}{
+		{"missing completion and total", `"usage":{"prompt_tokens":12}`},
+		{"missing prompt and total", `"usage":{"completion_tokens":7}`},
+		{"missing prompt", `"usage":{"completion_tokens":7,"total_tokens":19}`},
+		{"missing completion", `"usage":{"prompt_tokens":12,"total_tokens":19}`},
+		{"missing total", `"usage":{"prompt_tokens":12,"completion_tokens":7}`},
+		{"empty usage object", `"usage":{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newClient(BaseURL, testKey, rtFunc(func(r *http.Request) (*http.Response, error) {
+				return fakeResponse(http.StatusOK, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}],`+tc.usage+`}`), nil
+			}), time.Second)
+			res, err := client.ChatCompletion(context.Background(), "deepseek-flash",
+				[]ChatMessage{{Role: "user", Content: "hi"}}, 16)
+			if err != nil {
+				t.Fatalf("ChatCompletion: %v", err)
+			}
+			if res.HasUsage {
+				t.Fatalf("partial usage marked authoritative: %+v", res.Usage)
+			}
+			if res.Usage != (ChatUsage{}) {
+				t.Fatalf("partial usage carried token counts: %+v", res.Usage)
+			}
+		})
+	}
+}
+
 func TestChatCompletionRejectsUnexpectedResponses(t *testing.T) {
 	cases := []struct {
 		name string

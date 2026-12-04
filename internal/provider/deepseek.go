@@ -412,18 +412,22 @@ func (c *Client) ChatCompletion(ctx context.Context, model string, messages []Ch
 		FinishReason: finish,
 	}
 	if parsed.Usage != nil {
-		result.HasUsage = true
-		if parsed.Usage.PromptTokens != nil {
-			result.Usage.PromptTokens = *parsed.Usage.PromptTokens
+		// Usage is authoritative only when the provider reported every
+		// documented counter. A partial block stays HasUsage=false so the
+		// caller records an unknown cost instead of a zero-valued one, which
+		// would let the budget gate treat the run as free.
+		for _, v := range []*int64{parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, parsed.Usage.TotalTokens} {
+			if v != nil && *v < 0 {
+				return nil, fmt.Errorf("%w: usage contains a negative token count", ErrUnexpectedResponse)
+			}
 		}
-		if parsed.Usage.CompletionTokens != nil {
-			result.Usage.CompletionTokens = *parsed.Usage.CompletionTokens
-		}
-		if parsed.Usage.TotalTokens != nil {
-			result.Usage.TotalTokens = *parsed.Usage.TotalTokens
-		}
-		if result.Usage.PromptTokens < 0 || result.Usage.CompletionTokens < 0 || result.Usage.TotalTokens < 0 {
-			return nil, fmt.Errorf("%w: usage contains a negative token count", ErrUnexpectedResponse)
+		if parsed.Usage.PromptTokens != nil && parsed.Usage.CompletionTokens != nil && parsed.Usage.TotalTokens != nil {
+			result.HasUsage = true
+			result.Usage = ChatUsage{
+				PromptTokens:     *parsed.Usage.PromptTokens,
+				CompletionTokens: *parsed.Usage.CompletionTokens,
+				TotalTokens:      *parsed.Usage.TotalTokens,
+			}
 		}
 	}
 	return result, nil
