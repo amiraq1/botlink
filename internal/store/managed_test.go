@@ -1553,7 +1553,7 @@ func TestMigration10RevokesLegacyManagedAgentTokens(t *testing.T) {
 	}
 	defer func() { _ = s1.Close() }()
 	conn, err := s1.CreateConnection(ctx, LLMConnectionInput{
-		Provider: "deepseek", Label: "main", APIKey: "sk-test-legacy-mig10",
+		Provider: "deepseek", Label: "main", APIKey: testAPIKey,
 	}, 1_000)
 	if err != nil {
 		t.Fatalf("CreateConnection: %v", err)
