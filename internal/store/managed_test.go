@@ -133,8 +133,8 @@ func TestMigration5Fresh(t *testing.T) {
 		"SELECT COUNT(*) FROM schema_migrations").Scan(&n); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if n != 7 {
-		t.Errorf("want 7 migration rows, got %d", n)
+	if n != CurrentSchemaVersion {
+		t.Errorf("want %d migration rows, got %d", CurrentSchemaVersion, n)
 	}
 	for _, tbl := range []string{"llm_connections", "llm_model_prices", "managed_agents", "agent_runs"} {
 		var c int
@@ -1481,5 +1481,396 @@ func TestBudgetIsPerAgentAcrossGroups(t *testing.T) {
 	runB, created, err := st.EnsureAgentRun(ctx, gidB, "bot_3", 2_200)
 	if err != nil || !created || runB == nil {
 		t.Fatalf("group B EnsureAgentRun = %+v, %v, %v; want a new run", runB, created, err)
+	}
+}
+
+func TestLoadMembersAndLiteIsManaged(t *testing.T) {
+	st, gid, connID := managedFixture(t, ManagedAgentInput{Enabled: true})
+	ctx := context.Background()
+
+	// Add a disabled managed agent alongside the enabled managed agent and external bots.
+	disabledAg, err := st.CreateManagedAgent(ctx, gid, MemberInput{Name: "DisabledWriter"},
+		ManagedAgentInput{
+			ConnectionID: connID, Model: "deepseek-chat", Enabled: false,
+		}, 1_100)
+	if err != nil {
+		t.Fatalf("CreateManagedAgent disabled: %v", err)
+	}
+
+	// Clear token_hash/token_enc on external member bot_2 to verify isManaged is
+	// never inferred from an empty token.
+	if _, err := st.db.ExecContext(ctx,
+		"UPDATE bot_members SET token_hash = '', token_enc = '' WHERE group_id = ? AND bot_id = 'bot_2'",
+		gid); err != nil {
+		t.Fatalf("clear bot_2 token: %v", err)
+	}
+
+	assertMembers := func(label string, ms []Member, checkOnline bool) {
+		t.Helper()
+		seen := map[string]Member{}
+		for _, m := range ms {
+			seen[m.BotID] = m
+		}
+		if m := seen["bot_1"]; m.IsManaged {
+			t.Errorf("%s bot_1 external member has IsManaged=true", label)
+		}
+		if m := seen["bot_2"]; m.IsManaged {
+			t.Errorf("%s bot_2 external member with empty token has IsManaged=true", label)
+		}
+		if m := seen["bot_3"]; !m.IsManaged || (checkOnline && !m.Online) {
+			t.Errorf("%s bot_3 enabled managed member = %+v; want IsManaged=true, Online=true", label, m)
+		}
+		if m := seen[disabledAg.BotID]; !m.IsManaged || (checkOnline && m.Online) || isOnline(m, 100_000) {
+			t.Errorf("%s %s disabled managed member = %+v; want IsManaged=true and not auto-online", label, disabledAg.BotID, m)
+		}
+	}
+
+	d, err := st.GetGroupDetail(ctx, gid, 100_000)
+	if err != nil {
+		t.Fatalf("GetGroupDetail: %v", err)
+	}
+	assertMembers("loadMembers/GetGroupDetail", d.Members, true)
+
+	lite, err := loadMembersLite(ctx, st.ro, gid)
+	if err != nil {
+		t.Fatalf("loadMembersLite: %v", err)
+	}
+	assertMembers("loadMembersLite", lite, false)
+}
+
+func TestMigration10RevokesLegacyManagedAgentTokens(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "legacy_managed_tokens.db")
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	ctx := context.Background()
+
+	s1, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+	defer func() { _ = s1.Close() }()
+	conn, err := s1.CreateConnection(ctx, LLMConnectionInput{
+		Provider: "deepseek", Label: "main", APIKey: "sk-test-legacy-mig10",
+	}, 1_000)
+	if err != nil {
+		t.Fatalf("CreateConnection: %v", err)
+	}
+	gid, err := s1.CreateGroup(ctx, CreateGroupInput{
+		Name: "Legacy", Topic: "revoke", TurnMode: "auto_round_robin", MaxTurns: 20,
+		Members: []MemberInput{
+			{Name: "External1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "External2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		},
+	}, 1_000)
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	enabledAg, err := s1.CreateManagedAgent(ctx, gid, MemberInput{Name: "EnabledManaged"},
+		ManagedAgentInput{ConnectionID: conn.ID, Model: "deepseek-chat", Enabled: true}, 1_100)
+	if err != nil {
+		t.Fatalf("CreateManagedAgent enabled: %v", err)
+	}
+	disabledAg, err := s1.CreateManagedAgent(ctx, gid, MemberInput{Name: "DisabledManaged"},
+		ManagedAgentInput{ConnectionID: conn.ID, Model: "deepseek-chat", Enabled: false}, 1_200)
+	if err != nil {
+		t.Fatalf("CreateManagedAgent disabled: %v", err)
+	}
+
+	dBefore, err := s1.GetGroupDetail(ctx, gid, 1_300)
+	if err != nil {
+		t.Fatalf("GetGroupDetail before: %v", err)
+	}
+	ext1Tok := dBefore.Members[0].AgentToken
+	ext2Tok := dBefore.Members[1].AgentToken
+	if ext1Tok == "" || ext2Tok == "" {
+		t.Fatalf("external tokens missing")
+	}
+
+	// Inject legacy public tokens directly into bot_members for both enabled and
+	// disabled managed agents and remove v10 from schema_migrations to simulate
+	// an existing v9 database where RotateToken had previously succeeded.
+	legacyEnabledTok := "legacy_enabled_managed_tok_1111"
+	legacyDisabledTok := "legacy_disabled_managed_tok_222"
+	for _, item := range []struct {
+		botID string
+		tok   string
+	}{
+		{enabledAg.BotID, legacyEnabledTok},
+		{disabledAg.BotID, legacyDisabledTok},
+	} {
+		h := HashToken(item.tok)
+		enc, err := EncryptToken(key, item.tok, MemberAAD(gid, item.botID))
+		if err != nil {
+			t.Fatalf("EncryptToken: %v", err)
+		}
+		if _, err := s1.db.ExecContext(ctx,
+			"UPDATE bot_members SET token_hash = ?, token_enc = ? WHERE group_id = ? AND bot_id = ?",
+			h, enc, gid, item.botID); err != nil {
+			t.Fatalf("inject legacy token for %s: %v", item.botID, err)
+		}
+	}
+	if _, err := s1.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = 10"); err != nil {
+		t.Fatalf("delete schema_migrations v10: %v", err)
+	}
+	_ = s1.Close()
+
+	// Reopen: migration 10 runs and revokes both enabled and disabled managed tokens.
+	s2, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("reopen Open (upgrade to v10): %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	for _, tok := range []string{legacyEnabledTok, legacyDisabledTok} {
+		if ok, err := s2.MemberExistsByToken(ctx, tok); err != nil || ok {
+			t.Fatalf("legacy managed token %q MemberExistsByToken = (%v, %v); want false", tok, ok, err)
+		}
+		if rs, err := s2.GetRoomState(ctx, tok, 2_000); err != nil || rs != nil {
+			t.Fatalf("legacy managed token %q GetRoomState = (%v, %v); want nil", tok, rs, err)
+		}
+		if _, ok, err := s2.RoomGroupForToken(ctx, tok); err != nil || ok {
+			t.Fatalf("legacy managed token %q RoomGroupForToken ok=%v err=%v; want false", tok, ok, err)
+		}
+	}
+	for _, botID := range []string{enabledAg.BotID, disabledAg.BotID} {
+		var h, enc string
+		if err := s2.ro.QueryRowContext(ctx,
+			"SELECT token_hash, token_enc FROM bot_members WHERE group_id = ? AND bot_id = ?",
+			gid, botID).Scan(&h, &enc); err != nil {
+			t.Fatalf("query token columns for %s: %v", botID, err)
+		}
+		if h != "" || enc != "" {
+			t.Fatalf("managed agent %s still holds token material (hash=%q enc=%q)", botID, h, enc)
+		}
+	}
+
+	// External members keep their valid tokens and remain functional.
+	for _, tok := range []string{ext1Tok, ext2Tok} {
+		if ok, err := s2.MemberExistsByToken(ctx, tok); err != nil || !ok {
+			t.Fatalf("external token MemberExistsByToken = (%v, %v); want true", ok, err)
+		}
+		if rs, err := s2.GetRoomState(ctx, tok, 2_000); err != nil || rs == nil {
+			t.Fatalf("external token GetRoomState = (%v, %v); want non-nil", rs, err)
+		}
+	}
+
+	// Managed-agent internal runner flow continues working normally.
+	advanceToManaged(t, s2, gid, 2_100)
+	run, created, err := s2.EnsureAgentRun(ctx, gid, enabledAg.BotID, 2_200)
+	if err != nil || !created || run == nil {
+		t.Fatalf("EnsureAgentRun after v10 = (%+v, %v, %v)", run, created, err)
+	}
+	if ok, err := s2.StartAgentRun(ctx, run.ID, AgentRunStart{}, 2_250); err != nil || !ok {
+		t.Fatalf("StartAgentRun after v10 = (%v, %v)", ok, err)
+	}
+	if accepted, err := s2.SubmitManagedAgentReply(ctx, run.ID, run.TurnSeq, "managed internal reply", AgentUsage{}, 2_300); err != nil || !accepted {
+		t.Fatalf("SubmitManagedAgentReply after v10 = (%v, %v)", accepted, err)
+	}
+
+	// Reapplying / reopening again is safe and idempotent.
+	_ = s2.Close()
+	s3, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("third Open: %v", err)
+	}
+	defer func() { _ = s3.Close() }()
+	var migCount int
+	if err := s3.ro.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
+		t.Fatalf("count migrations: %v", err)
+	}
+	if migCount != CurrentSchemaVersion {
+		t.Fatalf("migration count = %d; want %d", migCount, CurrentSchemaVersion)
+	}
+	if ok, err := s3.MemberExistsByToken(ctx, ext1Tok); err != nil || !ok {
+		t.Fatalf("external token after third open = (%v, %v); want true", ok, err)
+	}
+}
+
+func TestMigrationV8ToCurrentPreservesDataAndRevokesManagedTokens(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "v8_to_current.db")
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	ctx := context.Background()
+
+	s1, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+	defer func() { _ = s1.Close() }()
+
+	conn, err := s1.CreateConnection(ctx, LLMConnectionInput{
+		Provider: "deepseek", Label: "main", APIKey: "sk-test-v8-upgrade",
+	}, 1_000)
+	if err != nil {
+		t.Fatalf("CreateConnection: %v", err)
+	}
+	gid, err := s1.CreateGroup(ctx, CreateGroupInput{
+		Name: "V8 Upgrade", Topic: "compat", TurnMode: "auto_round_robin", MaxTurns: 20,
+		Members: []MemberInput{
+			{Name: "Ext1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Ext2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		},
+	}, 1_000)
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	enabledAg, err := s1.CreateManagedAgent(ctx, gid, MemberInput{Name: "ManagedEnabled"},
+		ManagedAgentInput{ConnectionID: conn.ID, Model: "deepseek-chat", Enabled: true}, 1_100)
+	if err != nil {
+		t.Fatalf("CreateManagedAgent enabled: %v", err)
+	}
+	disabledAg, err := s1.CreateManagedAgent(ctx, gid, MemberInput{Name: "ManagedDisabled"},
+		ManagedAgentInput{ConnectionID: conn.ID, Model: "deepseek-chat", Enabled: false}, 1_200)
+	if err != nil {
+		t.Fatalf("CreateManagedAgent disabled: %v", err)
+	}
+	toolID, err := s1.CreateTool(ctx, validToolInput("v8_probe"), 1_200)
+	if err != nil {
+		t.Fatalf("CreateTool: %v", err)
+	}
+	if err := s1.SetMemberTool(ctx, gid, "bot_1", toolID, true, 1); err != nil {
+		t.Fatalf("SetMemberTool: %v", err)
+	}
+
+	dBefore, err := s1.GetGroupDetail(ctx, gid, 1_300)
+	if err != nil {
+		t.Fatalf("GetGroupDetail: %v", err)
+	}
+	ext1Tok := dBefore.Members[0].AgentToken
+	ext2Tok := dBefore.Members[1].AgentToken
+
+	// Record historical tool_calls at v8 (success + cancelled) before downgrading schema to v8.
+	histSuccess, _, err := s1.InsertToolCallPending(ctx, ToolCallInsert{
+		GroupID: gid, BotID: "bot_1", ToolID: toolID, CallID: "v8-hist-ok",
+		TurnSeq: 1, TurnEpoch: 1, Arguments: json.RawMessage(`{}`), CreatedAt: 1_310,
+	})
+	if err != nil {
+		t.Fatalf("insert hist ok: %v", err)
+	}
+	if err := s1.CompleteToolCall(ctx, histSuccess.ID, ToolCallStatusSuccess, `{"v":8}`, "", 5, 1_320); err != nil {
+		t.Fatalf("complete hist ok: %v", err)
+	}
+	histCancelled, _, err := s1.InsertToolCallPending(ctx, ToolCallInsert{
+		GroupID: gid, BotID: "bot_1", ToolID: toolID, CallID: "v8-hist-cancel",
+		TurnSeq: 1, TurnEpoch: 1, Arguments: json.RawMessage(`{}`), CreatedAt: 1_330,
+	})
+	if err != nil {
+		t.Fatalf("insert hist cancel: %v", err)
+	}
+	if err := s1.CompleteToolCall(ctx, histCancelled.ID, ToolCallStatusCancelled, "", "turn was interrupted", 5, 1_340); err != nil {
+		t.Fatalf("complete hist cancel: %v", err)
+	}
+
+	// Inject legacy rotated tokens onto both managed agents and roll schema metadata back to v8.
+	legacyEnabled := "v8_legacy_managed_enabled_tok"
+	legacyDisabled := "v8_legacy_managed_disabled_tok"
+	for _, pair := range []struct {
+		botID string
+		tok   string
+	}{
+		{enabledAg.BotID, legacyEnabled},
+		{disabledAg.BotID, legacyDisabled},
+	} {
+		h := HashToken(pair.tok)
+		enc, err := EncryptToken(key, pair.tok, MemberAAD(gid, pair.botID))
+		if err != nil {
+			t.Fatalf("EncryptToken: %v", err)
+		}
+		if _, err := s1.db.ExecContext(ctx,
+			"UPDATE bot_members SET token_hash = ?, token_enc = ? WHERE group_id = ? AND bot_id = ?",
+			h, enc, gid, pair.botID); err != nil {
+			t.Fatalf("inject legacy token: %v", err)
+		}
+	}
+	for _, stmt := range []string{
+		"DROP INDEX IF EXISTS idx_tool_calls_quota_epoch",
+		"ALTER TABLE tool_calls DROP COLUMN execution_started_at",
+		"DELETE FROM schema_migrations WHERE version >= 9",
+	} {
+		if _, err := s1.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("downgrade %q: %v", stmt, err)
+		}
+	}
+	_ = s1.Close()
+
+	// Upgrade directly from v8 -> 009 -> 010 (CurrentSchemaVersion).
+	s2, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("upgrade Open from v8: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	var migCount int
+	if err := s2.ro.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
+		t.Fatalf("count migrations: %v", err)
+	}
+	if migCount != CurrentSchemaVersion {
+		t.Fatalf("migration count after v8 upgrade = %d; want %d", migCount, CurrentSchemaVersion)
+	}
+
+	// Existing v8 tool_calls rows survive with execution_started_at = NULL.
+	gotOK, err := s2.GetToolCallByCallID(ctx, gid, "bot_1", "v8-hist-ok")
+	if err != nil || gotOK.Status != ToolCallStatusSuccess || gotOK.ExecutionStartedAt != nil {
+		t.Fatalf("v8-hist-ok = %+v (err=%v); want success with ExecutionStartedAt=nil", gotOK, err)
+	}
+	gotCancel, err := s2.GetToolCallByCallID(ctx, gid, "bot_1", "v8-hist-cancel")
+	if err != nil || gotCancel.Status != ToolCallStatusCancelled || gotCancel.ExecutionStartedAt != nil {
+		t.Fatalf("v8-hist-cancel = %+v (err=%v); want cancelled with ExecutionStartedAt=nil", gotCancel, err)
+	}
+
+	// Historical v8 success row still counts against quota (max_calls_per_turn=1):
+	_, err = s2.ReserveBotToolCall(ctx, ext1Tok, 1, "v8_probe", "v9-over-limit", json.RawMessage(`{}`), 2_000)
+	var limitErr *ToolTurnLimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("expected *ToolTurnLimitError due to preserved v8 success row, got %v", err)
+	}
+
+	// Both enabled and disabled legacy managed tokens are revoked and rejected.
+	for _, tok := range []string{legacyEnabled, legacyDisabled} {
+		if ok, err := s2.MemberExistsByToken(ctx, tok); err != nil || ok {
+			t.Fatalf("legacy token %q still accepted after upgrade", tok)
+		}
+		if rs, err := s2.GetRoomState(ctx, tok, 2_000); err != nil || rs != nil {
+			t.Fatalf("legacy token %q returned RoomState", tok)
+		}
+	}
+
+	// Ordinary external tokens keep working, and managed-agent internal auth works.
+	for _, tok := range []string{ext1Tok, ext2Tok} {
+		if ok, err := s2.MemberExistsByToken(ctx, tok); err != nil || !ok {
+			t.Fatalf("external token rejected after v8->v10 upgrade: (%v, %v)", ok, err)
+		}
+	}
+	advanceToManaged(t, s2, gid, 2_100)
+	run, created, err := s2.EnsureAgentRun(ctx, gid, enabledAg.BotID, 2_200)
+	if err != nil || !created || run == nil {
+		t.Fatalf("EnsureAgentRun = (%+v, %v, %v)", run, created, err)
+	}
+	if ok, err := s2.StartAgentRun(ctx, run.ID, AgentRunStart{}, 2_250); err != nil || !ok {
+		t.Fatalf("StartAgentRun = (%v, %v)", ok, err)
+	}
+	if accepted, err := s2.SubmitManagedAgentReply(ctx, run.ID, run.TurnSeq, "v10 managed reply", AgentUsage{}, 2_300); err != nil || !accepted {
+		t.Fatalf("SubmitManagedAgentReply = (%v, %v)", accepted, err)
+	}
+
+	// Reopening the upgraded database is safe and idempotent.
+	_ = s2.Close()
+	s3, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("reopen upgraded DB: %v", err)
+	}
+	defer func() { _ = s3.Close() }()
+	var migAfter int
+	if err := s3.ro.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migAfter); err != nil {
+		t.Fatalf("count migrations on reopen: %v", err)
+	}
+	if migAfter != CurrentSchemaVersion {
+		t.Fatalf("migration count on reopen = %d; want %d", migAfter, CurrentSchemaVersion)
 	}
 }

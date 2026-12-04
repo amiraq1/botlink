@@ -1507,6 +1507,9 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 		}
 		g.SkipStreak = 0
 		advanceAfterReply(g, ms, nowMs)
+		if err := cancelPendingToolCallsTx(ctx, conn, r.GroupID, nowMs); err != nil {
+			return err
+		}
 		if err := s.saveGroup(ctx, conn, g); err != nil {
 			return err
 		}

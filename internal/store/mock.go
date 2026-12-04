@@ -103,6 +103,9 @@ func (s *Store) processDueMockTx(ctx context.Context, conn *sql.Conn, groupID in
 	}
 	g.SkipStreak = 0
 	advanceAfterReply(g, ms, nowMs)
+	if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+		return err
+	}
 	return s.saveGroup(ctx, conn, g)
 }
 
@@ -192,8 +195,13 @@ func (s *Store) RunningGroupIDs(ctx context.Context) ([]int64, error) {
 func (s *Store) RoomGroupForToken(ctx context.Context, token string) (int64, bool, error) {
 	var groupID int64
 	h := HashToken(token)
-	err := s.ro.QueryRowContext(ctx,
-		"SELECT group_id FROM bot_members WHERE token_hash = ?", h).Scan(&groupID)
+	err := s.ro.QueryRowContext(ctx, `
+		SELECT b.group_id FROM bot_members b
+		WHERE b.token_hash = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM managed_agents ma
+			WHERE ma.group_id = b.group_id AND ma.bot_id = b.bot_id
+		  )`, h).Scan(&groupID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -249,6 +257,9 @@ func (s *Store) processExpiredTurnTx(ctx context.Context, conn *sql.Conn, groupI
 	// that outlived its turn is cancelled here before the skip rotates it.
 	if err := cancelAgentRunsTx(ctx, conn, groupID, "turn_timeout",
 		"cancelled because the turn timed out", nowMs); err != nil {
+		return err
+	}
+	if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
 		return err
 	}
 

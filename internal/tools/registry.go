@@ -63,6 +63,14 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
+// Unregister removes a registered tool by name if present. Used by tests to
+// clean up synthetic tools without disturbing parallel or builtin entries.
+func (r *Registry) Unregister(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.tools, name)
+}
+
 // Get retrieves a registered tool by its name.
 func (r *Registry) Get(name string) (Tool, bool) {
 	r.mu.RLock()
@@ -87,6 +95,11 @@ func (r *Registry) List() []Tool {
 // Register registers a tool in the DefaultRegistry.
 func Register(t Tool) error {
 	return DefaultRegistry.Register(t)
+}
+
+// Unregister removes a tool by name from the DefaultRegistry.
+func Unregister(name string) {
+	DefaultRegistry.Unregister(name)
 }
 
 // Get retrieves a tool from the DefaultRegistry.

@@ -81,69 +81,35 @@ func (s *Server) handleRoomToolCall(w http.ResponseWriter, r *http.Request) {
 		args = json.RawMessage(`{}`)
 	}
 
-	// 5. Validate bot turn: group must be running, current turn must match expectedTurnSeq and be this bot's turn
-	groupID, botID, err := s.store.ValidateBotTurnForTool(r.Context(), token, body.ExpectedTurnSeq, s.nowMs())
+	// 5. Atomically validate turn, tool enablement, assignment, callId idempotency,
+	// per-turn limit (by turn_epoch), and insert pending reservation in one transaction.
+	res, err := s.store.ReserveBotToolCall(r.Context(), token, body.ExpectedTurnSeq, toolName, callID, args, s.nowMs())
 	if err != nil {
-		s.handleStoreErr(w, err)
+		var limitErr *store.ToolTurnLimitError
+		switch {
+		case errors.Is(err, store.ErrToolNotFound):
+			writeError(w, http.StatusNotFound, fmt.Sprintf("tool %q not found", toolName))
+		case errors.Is(err, store.ErrToolDisabled):
+			writeError(w, http.StatusForbidden, fmt.Sprintf("tool %q is disabled globally", toolName))
+		case errors.Is(err, store.ErrToolNotAssigned):
+			writeError(w, http.StatusForbidden, fmt.Sprintf("tool %q is not enabled for this bot in this group", toolName))
+		case errors.As(err, &limitErr):
+			// Per-turn limits reset only when a new turn assignment advances turn_epoch,
+			// not after a fixed wall-clock delay, so do not emit a misleading Retry-After.
+			writeError(w, http.StatusTooManyRequests, limitErr.Error())
+		default:
+			s.handleStoreErr(w, err)
+		}
 		return
 	}
 
-	// 6. Lookup tool by name
-	tool, err := s.store.GetToolByName(r.Context(), toolName)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("tool %q not found", toolName))
-		return
-	}
-	if err != nil {
-		s.handleStoreErr(w, err)
-		return
-	}
-	if !tool.Enabled {
-		writeError(w, http.StatusForbidden, fmt.Sprintf("tool %q is disabled globally", toolName))
-		return
-	}
-
-	// 7. Check if tool is assigned and enabled for this bot
-	enabled, maxCallsPerTurn, err := s.store.CheckMemberToolEnabled(r.Context(), groupID, botID, tool.ID)
-	if err != nil {
-		s.handleStoreErr(w, err)
-		return
-	}
-	if !enabled {
-		writeError(w, http.StatusForbidden, fmt.Sprintf("tool %q is not enabled for this bot in this group", toolName))
-		return
-	}
-
-	// 8. Enforce per-turn limit for this tool
-	callsInTurn, err := s.store.CountToolCallsForTurn(r.Context(), groupID, botID, tool.ID, body.ExpectedTurnSeq)
-	if err != nil {
-		s.handleStoreErr(w, err)
-		return
-	}
-	if callsInTurn >= maxCallsPerTurn {
-		w.Header().Set("Retry-After", "10")
-		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("maximum tool calls reached for this turn (limit: %d)", maxCallsPerTurn))
-		return
-	}
-
-	// 9. Reserve invocation in DB (idempotent via callId)
-	insertIn := store.ToolCallInsert{
-		GroupID:   groupID,
-		BotID:     botID,
-		ToolID:    tool.ID,
-		CallID:    callID,
-		TurnSeq:   body.ExpectedTurnSeq,
-		Arguments: args,
-		CreatedAt: s.nowMs(),
-	}
-	tc, created, err := s.store.InsertToolCallPending(r.Context(), insertIn)
-	if err != nil {
-		s.handleStoreErr(w, err)
-		return
-	}
+	tc := res.ToolCall
+	tool := res.Tool
+	groupID := res.GroupID
+	botID := res.BotID
 
 	// If not newly created, handle duplicate / replay
-	if !created {
+	if !res.Created {
 		if tc.Status == store.ToolCallStatusPending {
 			writeError(w, http.StatusConflict, "tool call is already in progress")
 			return
@@ -164,7 +130,10 @@ func (s *Server) handleRoomToolCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 10. Execute tool with timeout and in-memory cancellation tracking
+	// 6. Register in-memory execution context first so any post-commit turn
+	// cancellation between MarkToolCallExecutionStartedForTurn and executeTool
+	// is captured cleanly, then durably mark execution_started_at before running
+	// the external tool.
 	timeoutMs := tool.TimeoutMs
 	if timeoutMs < 500 {
 		timeoutMs = 500
@@ -173,32 +142,74 @@ func (s *Server) handleRoomToolCall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	toolCtx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutMs)*time.Millisecond)
-	seq := s.registerToolCancel(groupID, cancel)
-	defer s.unregisterToolCancel(groupID, seq)
+	if s.onBeforeRegisterToolExec != nil {
+		s.onBeforeRegisterToolExec(tc.ID)
+	}
+	s.registerToolExecution(groupID, botID, res.TurnSeq, res.TurnEpoch, tc.ID, cancel)
+	defer s.unregisterToolExecution(tc.ID)
 	defer cancel()
+
+	if s.onBeforeMarkToolStarted != nil {
+		s.onBeforeMarkToolStarted(tc.ID)
+	}
+	if startErr := s.store.MarkToolCallExecutionStartedForTurn(toolCtx, tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch, s.nowMs()); startErr != nil {
+		if errors.Is(startErr, store.ErrCallNotPending) || errors.Is(startErr, context.Canceled) {
+			_ = s.store.CompleteToolCallForTurn(context.Background(), tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch, store.ToolCallStatusCancelled, "", "turn was interrupted", 0, s.nowMs())
+			writeError(w, http.StatusConflict, "turn was interrupted")
+			return
+		}
+		if errors.Is(startErr, context.DeadlineExceeded) {
+			_ = s.store.CompleteToolCallForTurn(context.Background(), tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch, store.ToolCallStatusTimeout, "", "execution deadline exceeded before start", 0, s.nowMs())
+			writeError(w, http.StatusRequestTimeout, "tool call timed out before execution")
+			return
+		}
+		if !errors.Is(startErr, store.ErrNotFound) {
+			if cleanupErr := s.store.CompleteToolCallForTurn(
+				context.Background(), tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch,
+				store.ToolCallStatusCancelled, "", "start marker failed", 0, s.nowMs(),
+			); cleanupErr != nil && !errors.Is(cleanupErr, store.ErrCallNotPending) {
+				s.log.Printf("tool start cleanup failed for call %d (start error: %v): %v", tc.ID, startErr, cleanupErr)
+			}
+		}
+		s.handleStoreErr(w, startErr)
+		return
+	}
 
 	startTime := time.Now()
 	rawResult, execErr := s.executeTool(toolCtx, groupID, botID, tool, args)
 	durationMs := time.Since(startTime).Milliseconds()
 
-	// 11. Re-check group status before committing result
-	running, runErr := s.store.IsGroupRunning(context.Background(), groupID)
-	if runErr != nil || !running || errors.Is(toolCtx.Err(), context.Canceled) {
-		_ = s.store.CompleteToolCall(context.Background(), tc.ID, store.ToolCallStatusCancelled, "", "turn was interrupted", durationMs, s.nowMs())
+	// 7. Terminal outcome mapping:
+	// - Explicit context cancellation (turn interrupted / client abort): return 409 Conflict
+	//   and commit cancelled status (quota stays consumed because execution already started).
+	// - Timeout (ErrWebhookTimeout or context.DeadlineExceeded): commit status='timeout'.
+	// - Tool-specific cancellation error (ErrWebhookCanceled or execErr wrapping context.Canceled
+	//   while toolCtx itself remains active): commit status='cancelled' without 409 turn-abort confusion.
+	// - Ordinary execution failure: commit status='error'.
+	if errors.Is(toolCtx.Err(), context.Canceled) {
+		_ = s.store.CompleteToolCallForTurn(context.Background(), tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch, store.ToolCallStatusCancelled, "", "turn was interrupted", durationMs, s.nowMs())
 		writeError(w, http.StatusConflict, "turn was interrupted")
 		return
 	}
 
-	// 12. Handle tool execution error vs success
+	// 8. Handle tool execution error vs success, atomically re-verifying the exact turn assignment (turnSeq + turnEpoch + botID)
 	if execErr != nil {
 		status := store.ToolCallStatusError
 		if errors.Is(execErr, ErrWebhookTimeout) || errors.Is(toolCtx.Err(), context.DeadlineExceeded) || errors.Is(execErr, context.DeadlineExceeded) {
 			status = store.ToolCallStatusTimeout
-		} else if errors.Is(execErr, ErrWebhookCanceled) || errors.Is(toolCtx.Err(), context.Canceled) || errors.Is(execErr, context.Canceled) {
+		} else if errors.Is(execErr, ErrWebhookCanceled) || errors.Is(execErr, context.Canceled) {
 			status = store.ToolCallStatusCancelled
 		}
 		safeErr := store.Sanitize(execErr.Error())
-		_ = s.store.CompleteToolCall(context.Background(), tc.ID, status, "", safeErr, durationMs, s.nowMs())
+		completeErr := s.store.CompleteToolCallForTurn(context.Background(), tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch, status, "", safeErr, durationMs, s.nowMs())
+		if errors.Is(completeErr, store.ErrCallNotPending) {
+			writeError(w, http.StatusConflict, "turn was interrupted")
+			return
+		}
+		if completeErr != nil {
+			s.handleStoreErr(w, completeErr)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"callId": callID,
 			"tool":   tool.Name,
@@ -208,11 +219,10 @@ func (s *Server) handleRoomToolCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 13. Sanitize output and commit terminal success
+	// 9. Sanitize output and commit terminal success only if the reserved turn still holds
 	cleanResult := SanitizeToolOutput(rawResult)
-	completeErr := s.store.CompleteToolCall(context.Background(), tc.ID, store.ToolCallStatusSuccess, cleanResult, "", durationMs, s.nowMs())
+	completeErr := s.store.CompleteToolCallForTurn(context.Background(), tc.ID, groupID, botID, res.TurnSeq, res.TurnEpoch, store.ToolCallStatusSuccess, cleanResult, "", durationMs, s.nowMs())
 	if errors.Is(completeErr, store.ErrCallNotPending) {
-		// Call was cancelled concurrently by Kill Switch / Pause
 		writeError(w, http.StatusConflict, "turn was interrupted")
 		return
 	}
