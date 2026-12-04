@@ -92,6 +92,7 @@ type Server struct {
 	loginWaiters int
 	loginEvalMu  sync.Mutex
 	loginAttempt map[string][]time.Time
+	loginPruneAt time.Time
 
 	lastLoginSaturationLog time.Time
 	saturationLogMu        sync.Mutex
@@ -469,10 +470,25 @@ func (s *Server) roomTokenRateOK(w http.ResponseWriter, r *http.Request, token s
 	return true
 }
 
-// loginAllowed is a basic per-IP rate limit: 10 attempts per minute.
+const (
+	// loginAttemptLimit is the per-IP attempt budget inside the window.
+	loginAttemptLimit = 10
+	// maxLoginAttemptKeys bounds the number of tracked source IPs so a stream
+	// of unique addresses cannot grow the map without limit.
+	maxLoginAttemptKeys = 8192
+	// loginPruneInterval bounds how often the whole map is swept.
+	loginPruneInterval = time.Minute
+)
+
+// loginAllowed is a basic per-IP rate limit: 10 attempts per minute. The map is
+// swept periodically and hard-capped, because pruning only the requesting IP
+// would let inactive keys of other clients accumulate forever.
 func (s *Server) loginAllowed(ip string, now time.Time) bool {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
+
+	s.pruneLoginAttemptsLocked(now, false)
+
 	windowStart := now.Add(-time.Minute)
 	attempts := s.loginAttempt[ip]
 	kept := attempts[:0]
@@ -481,12 +497,41 @@ func (s *Server) loginAllowed(ip string, now time.Time) bool {
 			kept = append(kept, t)
 		}
 	}
-	if len(kept) >= 10 {
+	if len(kept) >= loginAttemptLimit {
 		s.loginAttempt[ip] = kept
 		return false
 	}
+	if len(kept) == 0 && len(attempts) > 0 {
+		delete(s.loginAttempt, ip)
+	}
+	// A new IP must not grow the map past the cap. Sweep once more so expired
+	// buckets are reclaimed; if the map is still full, every tracked IP is
+	// genuinely active and the new key is refused rather than evicting state
+	// that still guards a live bucket.
+	if _, known := s.loginAttempt[ip]; !known && len(s.loginAttempt) >= maxLoginAttemptKeys {
+		s.pruneLoginAttemptsLocked(now, true)
+		if len(s.loginAttempt) >= maxLoginAttemptKeys {
+			return false
+		}
+	}
 	s.loginAttempt[ip] = append(kept, now)
 	return true
+}
+
+// pruneLoginAttemptsLocked drops buckets whose newest attempt is outside the
+// window. loginMu must be held. It runs at most once per interval, or on demand
+// (force) when a new key arrives at the cap.
+func (s *Server) pruneLoginAttemptsLocked(now time.Time, force bool) {
+	if !force && now.Sub(s.loginPruneAt) < loginPruneInterval {
+		return
+	}
+	windowStart := now.Add(-time.Minute)
+	for k, attempts := range s.loginAttempt {
+		if len(attempts) == 0 || !attempts[len(attempts)-1].After(windowStart) {
+			delete(s.loginAttempt, k)
+		}
+	}
+	s.loginPruneAt = now
 }
 
 func (s *Server) logLoginQueueSaturated() {

@@ -1449,3 +1449,46 @@ func TestLoginQueueSaturationRateLimitedLog(t *testing.T) {
 		t.Fatalf("privacy violation: log contained client IP address: %q", logged)
 	}
 }
+
+func TestLoginAttemptMapIsBoundedAndPruned(t *testing.T) {
+	st := openTestStore(t)
+	defer st.Close()
+	secret, err := GenerateEphemeralSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{
+		Addr:            ":0",
+		DBPath:          filepath.Join(t.TempDir(), "loginbound.db"),
+		FrontendDistDir: t.TempDir(),
+		AdminPassword:   "correct-long-admin-password-16char",
+		SessionSecret:   secret,
+	}, st)
+	defer srv.Close()
+
+	now := time.Now()
+	// Unique source addresses must not grow the map past its hard cap. Each
+	// call is allowed until the cap is reached, then new keys are refused.
+	for i := 0; i < maxLoginAttemptKeys+64; i++ {
+		ip := fmt.Sprintf("198.51.%d.%d", i/256, i%256)
+		if !srv.loginAllowed(ip, now) && i < maxLoginAttemptKeys {
+			t.Fatalf("IP %s was rate-limited before the cap (%d)", ip, i)
+		}
+	}
+	if got := len(srv.loginAttempt); got > maxLoginAttemptKeys {
+		t.Fatalf("login attempt map grew to %d keys; cap is %d", got, maxLoginAttemptKeys)
+	}
+	if srv.loginAllowed("203.0.113.9", now) {
+		t.Fatal("a new IP was admitted while the attempt map was full of active buckets")
+	}
+
+	// Once the window passes, the sweep must free inactive buckets belonging
+	// to other clients, so the map does not stay pinned at the cap.
+	later := now.Add(2 * time.Minute)
+	if !srv.loginAllowed("203.0.113.9", later) {
+		t.Fatal("a new IP was refused after every previous bucket expired")
+	}
+	if got := len(srv.loginAttempt); got != 1 {
+		t.Fatalf("login attempt map holds %d keys after the sweep; want 1", got)
+	}
+}
