@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -288,6 +289,71 @@ func TestRoomToolCall_Builtins(t *testing.T) {
 	rec3 := doReq(t, srv, "POST", "/api/room/"+tokenA+"/tool-call", timeBody)
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("get_time status = %d; body = %s", rec3.Code, rec3.Body.String())
+	}
+}
+
+func TestRoomToolCall_FrontendPromptContract(t *testing.T) {
+	contractBytes, err := os.ReadFile(filepath.Join("..", "..", "src", "frontend", "src", "lib", "toolCallContract.json"))
+	if err != nil {
+		t.Fatalf("read toolCallContract.json: %v", err)
+	}
+	var contractFile struct {
+		Payload map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal(contractBytes, &contractFile); err != nil {
+		t.Fatalf("unmarshal toolCallContract.json: %v", err)
+	}
+	if len(contractFile.Payload) == 0 {
+		t.Fatalf("toolCallContract.json missing payload")
+	}
+	for _, legacyKey := range []string{"toolName", "input"} {
+		if _, exists := contractFile.Payload[legacyKey]; exists {
+			t.Fatalf("legacy field %q found in toolCallContract.json", legacyKey)
+		}
+	}
+	for _, requiredKey := range []string{"expectedTurnSeq", "tool", "arguments", "callId"} {
+		if _, exists := contractFile.Payload[requiredKey]; !exists {
+			t.Fatalf("required field %q missing in toolCallContract.json", requiredKey)
+		}
+	}
+
+	srv, st := newTestServer(t, "secret123")
+	tokenA, _, _ := setupGroupWithTools(t, srv, st)
+
+	// Fetch actual turnSeq from room state, as instructed by the prompt.
+	roomRec := doReq(t, srv, "GET", "/api/room/"+tokenA, nil)
+	if roomRec.Code != http.StatusOK {
+		t.Fatalf("room GET = %d", roomRec.Code)
+	}
+	var room store.RoomState
+	if err := json.Unmarshal(roomRec.Body.Bytes(), &room); err != nil {
+		t.Fatalf("unmarshal room: %v", err)
+	}
+
+	contractFile.Payload["expectedTurnSeq"] = room.TurnSeq
+	contractFile.Payload["tool"] = "get_time"
+	contractFile.Payload["callId"] = "contract-call-1"
+	payloadBytes, err := json.Marshal(contractFile.Payload)
+	if err != nil {
+		t.Fatalf("marshal contract payload: %v", err)
+	}
+
+	req := httptest.NewRequest("POST", "/api/room/"+tokenA+"/tool-call", bytes.NewReader(payloadBytes))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prompt contract payload rejected: status=%d body=%s payload=%s", rec.Code, rec.Body.String(), string(payloadBytes))
+	}
+	var res struct {
+		Status string `json:"status"`
+		Tool   string `json:"tool"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if res.Status != "success" || res.Tool != "get_time" {
+		t.Fatalf("unexpected tool response: %+v", res)
 	}
 }
 

@@ -6,12 +6,18 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import {
   useGroupMemberTools,
+  useManagedAgents,
   useRemoveMember,
   useRotateMemberToken,
   useTools,
 } from "@/hooks/useAdminQueries";
 import type { MemberView } from "@/lib/api";
-import { buildAgentPrompt, buildAgentUrl, isMemberOnline } from "@/lib/convert";
+import {
+  buildAgentPrompt,
+  buildAgentUrl,
+  isMemberOnline,
+  resolveMemberRoomAccess,
+} from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -74,6 +80,12 @@ export default function MembersList({
   const { toast } = useToast();
   const { data: allTools = [] } = useTools();
   const { data: memberTools = [] } = useGroupMemberTools(groupId);
+  const managedQuery = useManagedAgents(groupId);
+  const managedFallback = {
+    managedBotIds: new Set((managedQuery.data ?? []).map((a) => a.botId)),
+    isLoading: managedQuery.isLoading,
+    isError: managedQuery.isError,
+  };
 
   const [confirmingBotId, setConfirmingBotId] = useState<string | null>(null);
   const [expandedToolsBotId, setExpandedToolsBotId] = useState<string | null>(
@@ -86,7 +98,8 @@ export default function MembersList({
       <ul data-ocid="groupinfo.members_list" className="flex flex-col gap-3">
         {members.map((m, i) => {
           const online = isMemberOnline(m);
-          const url = buildAgentUrl(m.agentToken);
+          const access = resolveMemberRoomAccess(m, managedFallback);
+          const url = access.hasRoomLink ? buildAgentUrl(m.agentToken) : "";
 
           const botAssignedTools = memberTools.filter(
             (mt) => mt.botId === m.botId && mt.enabled,
@@ -102,7 +115,8 @@ export default function MembersList({
               (x): x is { name: string; description: string } => x !== null,
             );
 
-          const confirming = confirmingBotId === m.botId;
+          const confirming =
+            access.canRotateToken && confirmingBotId === m.botId;
 
           return (
             <li
@@ -125,6 +139,11 @@ export default function MembersList({
                     {m.isMock ? (
                       <Badge tone="muted" size="sm">
                         تجريبي
+                      </Badge>
+                    ) : null}
+                    {access.isManaged ? (
+                      <Badge tone="muted" size="sm">
+                        مُدار
                       </Badge>
                     ) : null}
                   </p>
@@ -166,23 +185,36 @@ export default function MembersList({
                 </Button>
               </div>
 
-              <div className="mt-3 space-y-2.5">
-                <CodeRow
-                  label="رابط الوكيل"
-                  icon={<Link2 aria-hidden="true" className="size-3" />}
-                  value={url}
-                  copyLabel="نسخ الرابط"
-                  ocid={`groupinfo.copy_url_button.${i + 1}`}
-                />
-                <CodeRow
-                  label="التوجيه الجاهز"
-                  icon={<ScrollText aria-hidden="true" className="size-3" />}
-                  value={buildAgentPrompt(url, activeTools)}
-                  copyLabel="نسخ التوجيه الجاهز"
-                  ocid={`groupinfo.copy_prompt_button.${i + 1}`}
-                  maxHeight="max-h-24"
-                />
-              </div>
+              {access.hasRoomLink ? (
+                <div className="mt-3 space-y-2.5">
+                  <CodeRow
+                    label="رابط الوكيل"
+                    icon={<Link2 aria-hidden="true" className="size-3" />}
+                    value={url}
+                    copyLabel="نسخ الرابط"
+                    ocid={`groupinfo.copy_url_button.${i + 1}`}
+                  />
+                  <CodeRow
+                    label="التوجيه الجاهز"
+                    icon={<ScrollText aria-hidden="true" className="size-3" />}
+                    value={buildAgentPrompt(url, activeTools)}
+                    copyLabel="نسخ التوجيه الجاهز"
+                    ocid={`groupinfo.copy_prompt_button.${i + 1}`}
+                    maxHeight="max-h-24"
+                  />
+                </div>
+              ) : (
+                <p
+                  data-ocid={`groupinfo.member_access_note.${i + 1}`}
+                  className="mt-3 rounded-md border border-border-subtle bg-background/50 px-2.5 py-2 text-2xs text-muted-foreground"
+                >
+                  {access.isManaged
+                    ? "عضو مُدار عبر الخادم ولا يستخدم رابط غرفة عام أو تدوير رمز."
+                    : access.statusUnknown
+                      ? "جاري التحقق من حالة العضو قبل إتاحة تدوير الرابط."
+                      : "لا يتوفر رابط غرفة حالياً لهذا العضو؛ استخدم «تدوير الرابط» لإصدار رابط جديد."}
+                </p>
+              )}
 
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 <Button
@@ -205,29 +237,31 @@ export default function MembersList({
                   <Wrench aria-hidden="true" className="size-3.5" />
                   الأدوات ({activeTools.length})
                 </Button>
-                {confirming ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    data-ocid={`groupinfo.cancel_rotate_button.${i + 1}`}
-                    disabled={rotate.isPending}
-                    onClick={() => setConfirmingBotId(null)}
-                  >
-                    إلغاء
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    data-ocid={`groupinfo.rotate_token_button.${i + 1}`}
-                    onClick={() => setConfirmingBotId(m.botId)}
-                  >
-                    <RefreshCw aria-hidden="true" className="size-3.5" />
-                    تدوير الرابط
-                  </Button>
-                )}
+                {access.canRotateToken ? (
+                  confirming ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-ocid={`groupinfo.cancel_rotate_button.${i + 1}`}
+                      disabled={rotate.isPending}
+                      onClick={() => setConfirmingBotId(null)}
+                    >
+                      إلغاء
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-ocid={`groupinfo.rotate_token_button.${i + 1}`}
+                      onClick={() => setConfirmingBotId(m.botId)}
+                    >
+                      <RefreshCw aria-hidden="true" className="size-3.5" />
+                      تدوير الرابط
+                    </Button>
+                  )
+                ) : null}
               </div>
 
               {confirming ? (

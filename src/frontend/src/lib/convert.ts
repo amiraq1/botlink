@@ -1,4 +1,7 @@
 import { GroupStatus, TurnMode } from "@/lib/api";
+import toolCallContractFile from "@/lib/toolCallContract.json";
+
+const toolCallContract = toolCallContractFile.payload;
 
 /** Safe conversions between backend values (plain numbers, Unix-ms timestamps) and JS values. */
 
@@ -225,6 +228,89 @@ export function initialOf(name: string): string {
 /* Agent links and prompt                                              */
 /* ------------------------------------------------------------------ */
 
+export interface MemberRoomAccess {
+  isManaged: boolean;
+  statusUnknown: boolean;
+  hasRoomLink: boolean;
+  canRotateToken: boolean;
+}
+
+export interface ManagedFallbackState {
+  managedBotIds?: ReadonlySet<string>;
+  isLoading?: boolean;
+  isError?: boolean;
+}
+
+/** Determines whether a member can receive a public room link, prompt, or token rotation. */
+export function resolveMemberRoomAccess(
+  member: { botId: string; agentToken: string; isManaged?: boolean },
+  fallback?: ManagedFallbackState,
+): MemberRoomAccess {
+  if (typeof member.isManaged === "boolean") {
+    return {
+      isManaged: member.isManaged,
+      statusUnknown: false,
+      hasRoomLink: !member.isManaged && member.agentToken.trim().length > 0,
+      canRotateToken: !member.isManaged,
+    };
+  }
+
+  if (fallback?.managedBotIds?.has(member.botId)) {
+    return {
+      isManaged: true,
+      statusUnknown: false,
+      hasRoomLink: false,
+      canRotateToken: false,
+    };
+  }
+
+  if (!fallback || fallback.isLoading || fallback.isError) {
+    return {
+      isManaged: false,
+      statusUnknown: true,
+      hasRoomLink: false,
+      canRotateToken: false,
+    };
+  }
+
+  return {
+    isManaged: false,
+    statusUnknown: false,
+    hasRoomLink: member.agentToken.trim().length > 0,
+    canRotateToken: true,
+  };
+}
+
+/** Canonical request body example derived directly from the shared contract descriptor. */
+export const TOOL_CALL_PAYLOAD_TEMPLATE = JSON.stringify(
+  toolCallContract,
+  null,
+  2,
+).replace(
+  `"${toolCallContract.expectedTurnSeq}"`,
+  toolCallContract.expectedTurnSeq,
+);
+
+/** Formats a concrete JSON request body for POST /api/room/<token>/tool-call. */
+export function buildToolCallPayloadExample(
+  turnSeq: number,
+  tool: string,
+  callId: string,
+  argumentsObj: Record<string, unknown> = {},
+): string {
+  return JSON.stringify(
+    {
+      ...toolCallContract,
+      expectedTurnSeq: turnSeq,
+      tool,
+      arguments: argumentsObj,
+      callId,
+    },
+    null,
+    2,
+  );
+}
+
 /** Full public agent URL for a token. */
 export function buildAgentUrl(token: string): string {
   return `${window.location.origin}/a/${token}`;
@@ -241,7 +327,7 @@ export function buildAgentPrompt(
     const toolsList = enabledTools
       .map((t) => `- ${t.name}: ${t.description || "No description"}`)
       .join("\n");
-    prompt += `\n\nTOOLS AVAILABLE DURING YOUR TURN:\nYou have permission to invoke the following tools before replying:\n${toolsList}\nTo invoke a tool, call POST /api/room/<token>/tool-call with JSON body:\n{\n  "callId": "<unique-uuid-or-id-for-each-call>",\n  "toolName": "<name>",\n  "input": { ... }\n}\nCalling a tool does NOT advance your turn; you still must submit your final message to complete the turn. Always generate a unique callId for each distinct call.`;
+    prompt += `\n\nTOOLS AVAILABLE DURING YOUR TURN:\nYou have permission to invoke the following tools before replying:\n${toolsList}\nTo invoke a tool, call POST /api/room/<token>/tool-call with JSON body:\n${TOOL_CALL_PAYLOAD_TEMPLATE}\nRead expectedTurnSeq from the current room state (turnSeq from GET /api/room/<token> or the Turn counter shown when STATUS is YOUR_TURN); never guess or hardcode it. Pass any tool parameters inside "arguments" (optional JSON object, defaults to {}). Calling a tool does NOT advance your turn; you still must submit your final message to complete the turn. Always generate a unique callId for each distinct call.`;
   }
 
   return prompt;
