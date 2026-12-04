@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,14 +73,14 @@ func TestMigration4Fresh(t *testing.T) {
 	st := openTestStoreKeyed(t)
 	ctx := context.Background()
 
-	// schema_migrations must contain exactly 7 rows (001–007).
+	// schema_migrations must contain exactly CurrentSchemaVersion rows.
 	var migCount int
 	if err := st.ro.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCount != 7 {
-		t.Errorf("want 7 migration rows, got %d", migCount)
+	if migCount != CurrentSchemaVersion {
+		t.Errorf("want %d migration rows, got %d", CurrentSchemaVersion, migCount)
 	}
 
 	// All three new tables must be queryable.
@@ -123,7 +124,7 @@ func TestMigration4Idempotent(t *testing.T) {
 	dbPath := filepath.Join(dir, "idempotent.db")
 	key := make([]byte, 32)
 
-	// First open: all 7 migrations run.
+	// First open: all CurrentSchemaVersion migrations run.
 	s1, err := Open(dbPath, key)
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
@@ -142,8 +143,8 @@ func TestMigration4Idempotent(t *testing.T) {
 		"SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCount != 7 {
-		t.Errorf("want exactly 7 migration rows after second open, got %d", migCount)
+	if migCount != CurrentSchemaVersion {
+		t.Errorf("want exactly %d migration rows after second open, got %d", CurrentSchemaVersion, migCount)
 	}
 
 	// Verify version 4 appears exactly once.
@@ -165,16 +166,16 @@ func TestMigration4OnPreExistingDB(t *testing.T) {
 	dbPath := filepath.Join(dir, "preexisting.db")
 	key := make([]byte, 32)
 
-	// Open fresh: all 7 migrations run.
+	// Open fresh: all CurrentSchemaVersion migrations run.
 	s1, err := Open(dbPath, key)
 	if err != nil {
 		t.Fatalf("initial Open: %v", err)
 	}
 
-	// Undo migration 4: remove the schema_migration record and drop the tables,
-	// simulating a DB that was created before this migration existed.
+	// Undo migration 4 (and dependent later tool_calls column migrations): remove the
+	// schema_migration records and drop the tables, simulating a pre-v4 DB.
 	for _, stmt := range []string{
-		"DELETE FROM schema_migrations WHERE version = 4",
+		"DELETE FROM schema_migrations WHERE version IN (4, 8, 9)",
 		"DROP TABLE IF EXISTS tool_calls",
 		"DROP TABLE IF EXISTS member_tools",
 		"DROP TABLE IF EXISTS tools",
@@ -185,7 +186,7 @@ func TestMigration4OnPreExistingDB(t *testing.T) {
 	}
 	_ = s1.Close()
 
-	// Reopen: should detect the missing migration 4 and re-apply it.
+	// Reopen: should detect the missing migrations and re-apply them cleanly.
 	s2, err := Open(dbPath, key)
 	if err != nil {
 		t.Fatalf("reopen after undo: %v", err)
@@ -200,14 +201,14 @@ func TestMigration4OnPreExistingDB(t *testing.T) {
 		t.Fatalf("tools table missing after reopen: %v", err)
 	}
 
-	// schema_migrations must have all 7 entries.
+	// schema_migrations must have all CurrentSchemaVersion entries.
 	var migCount int
 	if err := s2.ro.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCount != 7 {
-		t.Errorf("want 7 migration rows after re-applying v4, got %d", migCount)
+	if migCount != CurrentSchemaVersion {
+		t.Errorf("want %d migration rows after re-applying v4, got %d", CurrentSchemaVersion, migCount)
 	}
 }
 
@@ -788,10 +789,16 @@ func TestCancelPendingToolCalls(t *testing.T) {
 		t.Fatalf("CancelPendingToolCalls: %v", err)
 	}
 
-	// All calls for this group must now be cancelled.
+	// All calls for this group must now be cancelled with standardized error_msg.
 	n, _ := st.CountToolCallsForTurn(ctx, gid, firstBotID, toolID, 1)
 	if n != 0 {
 		t.Errorf("want 0 non-cancelled after CancelPending, got %d", n)
+	}
+	for _, cid := range []string{"p1", "p2"} {
+		c, err := st.GetToolCallByCallID(ctx, gid, firstBotID, cid)
+		if err != nil || c.Status != ToolCallStatusCancelled || c.ErrorMsg != "turn was interrupted" {
+			t.Errorf("%s = %+v (err=%v); want cancelled with 'turn was interrupted'", cid, c, err)
+		}
 	}
 }
 
@@ -813,14 +820,14 @@ func TestCancelAllPendingToolCalls(t *testing.T) {
 		t.Fatalf("CancelAllPendingToolCalls: %v", err)
 	}
 
-	// Both should be cancelled
+	// Both should be cancelled with startup cleanup reason
 	c1, err := st.GetToolCallByCallID(ctx, g1, firstBotID, "g1_call")
-	if err != nil || c1.Status != ToolCallStatusCancelled {
-		t.Errorf("c1 not cancelled: %v, %+v", err, c1)
+	if err != nil || c1.Status != ToolCallStatusCancelled || c1.ErrorMsg != "cancelled on startup" {
+		t.Errorf("c1 not cancelled cleanly: %v, %+v", err, c1)
 	}
 	c2, err := st.GetToolCallByCallID(ctx, g2, firstBotID, "g2_call")
-	if err != nil || c2.Status != ToolCallStatusCancelled {
-		t.Errorf("c2 not cancelled: %v, %+v", err, c2)
+	if err != nil || c2.Status != ToolCallStatusCancelled || c2.ErrorMsg != "cancelled on startup" {
+		t.Errorf("c2 not cancelled cleanly: %v, %+v", err, c2)
 	}
 }
 
@@ -1081,5 +1088,741 @@ func TestListToolCallsAudit(t *testing.T) {
 	callsCapped, err := st.ListToolCallsAudit(ctx, gid, 500)
 	if err != nil || len(callsCapped) != 3 {
 		t.Errorf("expected 3 entries with clamped limit, got %d, err: %v", len(callsCapped), err)
+	}
+}
+
+func setupReservedToolFixture(t *testing.T, st *Store, turnMode string, members []MemberInput) (int64, *GroupDetail, int64) {
+	t.Helper()
+	ctx := context.Background()
+	gid, err := st.CreateGroup(ctx, CreateGroupInput{
+		Name:     "F02 Room",
+		Topic:    "verify lifecycle",
+		TurnMode: turnMode,
+		MaxTurns: 10,
+		Members:  members,
+	}, 1000)
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	toolID, err := st.CreateTool(ctx, ToolInput{
+		Name:        "f02_probe",
+		Description: "probe",
+		InputSchema: json.RawMessage(`{}`),
+		TimeoutMs:   5000,
+		Enabled:     true,
+		Kind:        ToolKindBuiltin,
+	}, 1000)
+	if err != nil {
+		t.Fatalf("CreateTool: %v", err)
+	}
+	d, err := st.GetGroupDetail(ctx, gid, 1000)
+	if err != nil {
+		t.Fatalf("GetGroupDetail: %v", err)
+	}
+	for _, m := range d.Members {
+		if err := st.SetMemberTool(ctx, gid, m.BotID, toolID, true, 2); err != nil {
+			t.Fatalf("SetMemberTool(%s): %v", m.BotID, err)
+		}
+	}
+	return gid, d, toolID
+}
+
+func TestCompleteToolCallForTurn_StaleCommitsCancelledAndChecksIdentity(t *testing.T) {
+	st := openTestStoreKeyed(t)
+	ctx := context.Background()
+
+	gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+		{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+		{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+	})
+	tok1 := d.Members[0].AgentToken
+
+	res, err := st.ReserveBotToolCall(ctx, tok1, d.Group.TurnSeq, "f02_probe", "stale-commit-1", json.RawMessage(`{}`), 1100)
+	if err != nil {
+		t.Fatalf("ReserveBotToolCall: %v", err)
+	}
+
+	// Verify CompleteToolCallForTurn refuses mismatched row identity while still current
+	// and leaves the real pending row untouched.
+	for _, tc := range []struct {
+		name  string
+		id    int64
+		gid   int64
+		botID string
+		seq   int64
+		epoch int64
+		want  error
+	}{
+		{name: "wrong_bot", id: res.ToolCall.ID, gid: gid, botID: "bot_2", seq: res.TurnSeq, epoch: res.TurnEpoch, want: ErrCallNotPending},
+		{name: "wrong_seq", id: res.ToolCall.ID, gid: gid, botID: res.BotID, seq: res.TurnSeq + 1, epoch: res.TurnEpoch, want: ErrCallNotPending},
+		{name: "wrong_epoch", id: res.ToolCall.ID, gid: gid, botID: res.BotID, seq: res.TurnSeq, epoch: res.TurnEpoch + 1, want: ErrCallNotPending},
+		{name: "missing_group", id: res.ToolCall.ID, gid: 999999, botID: res.BotID, seq: res.TurnSeq, epoch: res.TurnEpoch, want: ErrNotFound},
+	} {
+		err := st.CompleteToolCallForTurn(ctx, tc.id, tc.gid, tc.botID, tc.seq, tc.epoch,
+			ToolCallStatusSuccess, `{"ok":true}`, "", 15, 1200)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got err=%v; want %v", tc.name, err, tc.want)
+		}
+	}
+	stillPending, err := st.GetToolCallByCallID(ctx, gid, res.BotID, "stale-commit-1")
+	if err != nil || stillPending.Status != ToolCallStatusPending {
+		t.Fatalf("expected row to remain pending after mismatched completions, got %+v (err=%v)", stillPending, err)
+	}
+
+	// Simulate the turn advancing in groups without pre-cancelling the pending tool call
+	// so CompleteToolCallForTurn itself must update to 'cancelled' AND commit it before
+	// returning ErrCallNotPending.
+	if _, err := st.db.ExecContext(ctx,
+		"UPDATE groups SET turn_epoch = turn_epoch + 1 WHERE id = ?", gid); err != nil {
+		t.Fatalf("advance turn_epoch: %v", err)
+	}
+
+	err = st.CompleteToolCallForTurn(ctx, res.ToolCall.ID, gid, res.BotID, res.TurnSeq, res.TurnEpoch,
+		ToolCallStatusSuccess, `{"should":"never-commit"}`, "", 42, 2000)
+	if !errors.Is(err, ErrCallNotPending) {
+		t.Fatalf("stale CompleteToolCallForTurn err=%v; want ErrCallNotPending", err)
+	}
+
+	// Read back via read pool after return to prove cancellation actually committed!
+	committed, err := st.GetToolCallByCallID(ctx, gid, res.BotID, "stale-commit-1")
+	if err != nil {
+		t.Fatalf("GetToolCallByCallID: %v", err)
+	}
+	if committed.Status != ToolCallStatusCancelled {
+		t.Fatalf("committed status = %q; want cancelled", committed.Status)
+	}
+	if committed.ErrorMsg != "turn was interrupted" {
+		t.Fatalf("committed errorMsg = %q; want 'turn was interrupted'", committed.ErrorMsg)
+	}
+	if committed.DurationMs != 42 || committed.CompletedAt != 2000 || committed.Result != "" {
+		t.Fatalf("unexpected committed fields: %+v", committed)
+	}
+}
+
+func TestCompleteToolCallForTurn_PropagatesDatabaseErrors(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Trigger-injected database error during UPDATE on stale and current branches.
+	st := openTestStoreKeyed(t)
+	gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+		{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+		{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+	})
+	tok1 := d.Members[0].AgentToken
+	res, err := st.ReserveBotToolCall(ctx, tok1, d.Group.TurnSeq, "f02_probe", "db-err-call", json.RawMessage(`{}`), 1100)
+	if err != nil {
+		t.Fatalf("ReserveBotToolCall: %v", err)
+	}
+
+	if _, err := st.db.ExecContext(ctx, `
+		CREATE TRIGGER block_tool_call_update
+		BEFORE UPDATE ON tool_calls
+		BEGIN
+			SELECT RAISE(ABORT, 'injected db update failure');
+		END;`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	// Current turn branch must propagate the DB error instead of ErrCallNotPending.
+	err = st.CompleteToolCallForTurn(ctx, res.ToolCall.ID, gid, res.BotID, res.TurnSeq, res.TurnEpoch,
+		ToolCallStatusSuccess, `{"ok":true}`, "", 10, 1200)
+	if err == nil || errors.Is(err, ErrCallNotPending) || errors.Is(err, ErrNotFound) ||
+		!strings.Contains(err.Error(), "injected db update failure") {
+		t.Fatalf("current-branch DB error was not propagated: %v", err)
+	}
+
+	// Stale turn branch must ALSO propagate the DB error (not swallow it or return ErrCallNotPending).
+	if _, err := st.db.ExecContext(ctx, "UPDATE groups SET turn_epoch = turn_epoch + 1 WHERE id = ?", gid); err != nil {
+		t.Fatalf("bump turn_epoch: %v", err)
+	}
+	err = st.CompleteToolCallForTurn(ctx, res.ToolCall.ID, gid, res.BotID, res.TurnSeq, res.TurnEpoch,
+		ToolCallStatusSuccess, `{"ok":true}`, "", 10, 1300)
+	if err == nil || errors.Is(err, ErrCallNotPending) || errors.Is(err, ErrNotFound) ||
+		!strings.Contains(err.Error(), "injected db update failure") {
+		t.Fatalf("stale-branch DB error was not propagated: %v", err)
+	}
+
+	// 2. Closed DB error on loadGroup must propagate directly (not ErrNotFound / ErrCallNotPending).
+	stClosed := openTestStoreKeyed(t)
+	_ = stClosed.Close()
+	err = stClosed.CompleteToolCallForTurn(ctx, 1, 1, "bot_1", 1, 1, ToolCallStatusSuccess, "", "", 5, 1000)
+	if err == nil || errors.Is(err, ErrCallNotPending) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("closed DB error was misclassified: %v", err)
+	}
+}
+
+func TestLeaderReassignmentCancelsObsoletePendingToolCalls(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("leader_round_reassign_to_other_and_same_bot", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "leader_round", []MemberInput{
+			{Name: "Alpha", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Beta", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		tokAlpha := d.Members[0].AgentToken
+		tokBeta := d.Members[1].AgentToken
+
+		if err := st.SendLeaderMessage(ctx, gid, "@Alpha run check", 2000); err != nil {
+			t.Fatalf("SendLeaderMessage 1: %v", err)
+		}
+		g1, _ := st.GetGroup(ctx, gid)
+		res1, err := st.ReserveBotToolCall(ctx, tokAlpha, g1.TurnSeq, "f02_probe", "leader-c1", json.RawMessage(`{}`), 2100)
+		if err != nil {
+			t.Fatalf("ReserveBotToolCall 1: %v", err)
+		}
+
+		// Reassign to Beta via new leader message.
+		if err := st.SendLeaderMessage(ctx, gid, "@Beta take over", 2200); err != nil {
+			t.Fatalf("SendLeaderMessage 2: %v", err)
+		}
+		c1, err := st.GetToolCallByCallID(ctx, gid, res1.BotID, "leader-c1")
+		if err != nil || c1.Status != ToolCallStatusCancelled {
+			t.Fatalf("after reassignment to Beta, Alpha's call = %+v (err=%v); want cancelled", c1, err)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, res1.ToolCall.ID, gid, res1.BotID, res1.TurnSeq, res1.TurnEpoch,
+			ToolCallStatusSuccess, `{"late":1}`, "", 20, 2250); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("late completion after leader reassignment got %v; want ErrCallNotPending", err)
+		}
+
+		// Beta reserves, then leader reassigns back to Beta itself (new turnEpoch).
+		g2, _ := st.GetGroup(ctx, gid)
+		res2, err := st.ReserveBotToolCall(ctx, tokBeta, g2.TurnSeq, "f02_probe", "leader-c2", json.RawMessage(`{}`), 2300)
+		if err != nil {
+			t.Fatalf("ReserveBotToolCall 2: %v", err)
+		}
+		if err := st.SendLeaderMessage(ctx, gid, "@Beta second prompt", 2400); err != nil {
+			t.Fatalf("SendLeaderMessage 3: %v", err)
+		}
+		c2, err := st.GetToolCallByCallID(ctx, gid, res2.BotID, "leader-c2")
+		if err != nil || c2.Status != ToolCallStatusCancelled {
+			t.Fatalf("after same-bot new epoch leader message, Beta's old call = %+v (err=%v); want cancelled", c2, err)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, res2.ToolCall.ID, gid, res2.BotID, res2.TurnSeq, res2.TurnEpoch,
+			ToolCallStatusSuccess, `{"late":2}`, "", 20, 2450); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("late completion after same-bot leader epoch change got %v; want ErrCallNotPending", err)
+		}
+
+		// Beta can still use tools cleanly under its new epoch.
+		g3, _ := st.GetGroup(ctx, gid)
+		res3, err := st.ReserveBotToolCall(ctx, tokBeta, g3.TurnSeq, "f02_probe", "leader-c3", json.RawMessage(`{}`), 2500)
+		if err != nil {
+			t.Fatalf("ReserveBotToolCall 3: %v", err)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, res3.ToolCall.ID, gid, res3.BotID, res3.TurnSeq, res3.TurnEpoch,
+			ToolCallStatusSuccess, `{"fresh":true}`, "", 15, 2550); err != nil {
+			t.Fatalf("fresh epoch completion failed: %v", err)
+		}
+	})
+
+	t.Run("auto_round_robin_leader_message_keeps_valid_turn", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Alpha", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Beta", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		res, err := st.ReserveBotToolCall(ctx, d.Members[0].AgentToken, d.Group.TurnSeq, "f02_probe", "auto-c1", json.RawMessage(`{}`), 1100)
+		if err != nil {
+			t.Fatalf("ReserveBotToolCall: %v", err)
+		}
+		if err := st.SendLeaderMessage(ctx, gid, "keep going", 1200); err != nil {
+			t.Fatalf("SendLeaderMessage: %v", err)
+		}
+		c, err := st.GetToolCallByCallID(ctx, gid, res.BotID, "auto-c1")
+		if err != nil || c.Status != ToolCallStatusPending {
+			t.Fatalf("unrelated valid pending call in auto_round_robin was affected: %+v (err=%v)", c, err)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, res.ToolCall.ID, gid, res.BotID, res.TurnSeq, res.TurnEpoch,
+			ToolCallStatusSuccess, `{"ok":true}`, "", 12, 1300); err != nil {
+			t.Fatalf("valid completion failed after auto_round_robin leader message: %v", err)
+		}
+	})
+}
+
+func TestRemoveMemberCancelsOnlyObsoleteTurnToolCalls(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("removing_unrelated_member_preserves_active_pending_call", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+			{Name: "Bot3", RoleTitle: "r3", AccentColor: "#10B981"},
+		})
+		tok1 := d.Members[0].AgentToken
+
+		res1, err := st.ReserveBotToolCall(ctx, tok1, d.Group.TurnSeq, "f02_probe", "rem-idle-keep", json.RawMessage(`{}`), 1100)
+		if err != nil {
+			t.Fatalf("ReserveBotToolCall 1: %v", err)
+		}
+
+		// Removing unrelated non-current bot_3 must NOT cancel bot_1's valid pending call.
+		if err := st.RemoveMember(ctx, gid, "bot_3", 1200); err != nil {
+			t.Fatalf("RemoveMember(bot_3): %v", err)
+		}
+		stillValid, err := st.GetToolCallByCallID(ctx, gid, "bot_1", "rem-idle-keep")
+		if err != nil || stillValid.Status != ToolCallStatusPending {
+			t.Fatalf("removing unrelated bot_3 affected active bot_1 call: %+v (err=%v)", stillValid, err)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, res1.ToolCall.ID, gid, res1.BotID, res1.TurnSeq, res1.TurnEpoch,
+			ToolCallStatusSuccess, `{"ok":true}`, "", 10, 1300); err != nil {
+			t.Fatalf("CompleteToolCallForTurn after idle removal failed: %v", err)
+		}
+	})
+
+	t.Run("removing_current_speaker_cancels_pending_call", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+			{Name: "Bot3", RoleTitle: "r3", AccentColor: "#10B981"},
+		})
+		tok1 := d.Members[0].AgentToken
+
+		res2, err := st.ReserveBotToolCall(ctx, tok1, d.Group.TurnSeq, "f02_probe", "rem-active-cancel", json.RawMessage(`{}`), 1400)
+		if err != nil {
+			t.Fatalf("ReserveBotToolCall 2: %v", err)
+		}
+		if err := st.RemoveMember(ctx, gid, "bot_1", 1500); err != nil {
+			t.Fatalf("RemoveMember(bot_1): %v", err)
+		}
+
+		cancelled, err := st.GetToolCallByCallID(ctx, gid, "bot_1", "rem-active-cancel")
+		if err != nil || cancelled.Status != ToolCallStatusCancelled {
+			t.Fatalf("removing active speaker bot_1 did not cancel its pending call: %+v (err=%v)", cancelled, err)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, res2.ToolCall.ID, gid, res2.BotID, res2.TurnSeq, res2.TurnEpoch,
+			ToolCallStatusSuccess, `{"late":true}`, "", 25, 1600); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("late completion after removing current member got %v; want ErrCallNotPending", err)
+		}
+	})
+}
+
+func TestTurnTransitions_ReplyPauseStopAndSetMaxTurns(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("reply_and_pause_and_stop", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		tok1 := d.Members[0].AgentToken
+		tok2 := d.Members[1].AgentToken
+
+		// SubmitBotReply cancels pending calls from the submitted turn, while turn advances.
+		r1, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "rep-1", json.RawMessage(`{}`), 1100)
+		if err != nil {
+			t.Fatalf("reserve 1: %v", err)
+		}
+		accepted, err := st.SubmitBotReply(ctx, tok1, 1, "done replying", 1200)
+		if err != nil || !accepted {
+			t.Fatalf("SubmitBotReply: accepted=%v err=%v", accepted, err)
+		}
+		c1, _ := st.GetToolCallByCallID(ctx, gid, r1.BotID, "rep-1")
+		if c1.Status != ToolCallStatusCancelled {
+			t.Fatalf("after SubmitBotReply pending call = %s; want cancelled", c1.Status)
+		}
+		if err := st.CompleteToolCallForTurn(ctx, r1.ToolCall.ID, gid, r1.BotID, r1.TurnSeq, r1.TurnEpoch,
+			ToolCallStatusSuccess, `{}`, "", 10, 1250); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("late completion after reply got %v; want ErrCallNotPending", err)
+		}
+
+		// PauseGroup cancels bot_2's pending call; ResumeGroup restores running without breaking turnSeq.
+		r2, err := st.ReserveBotToolCall(ctx, tok2, 2, "f02_probe", "pause-2", json.RawMessage(`{}`), 1300)
+		if err != nil {
+			t.Fatalf("reserve 2: %v", err)
+		}
+		if err := st.PauseGroup(ctx, gid, 1400); err != nil {
+			t.Fatalf("PauseGroup: %v", err)
+		}
+		c2, _ := st.GetToolCallByCallID(ctx, gid, r2.BotID, "pause-2")
+		if c2.Status != ToolCallStatusCancelled {
+			t.Fatalf("after PauseGroup pending call = %s; want cancelled", c2.Status)
+		}
+		if err := st.ResumeGroup(ctx, gid, 1500); err != nil {
+			t.Fatalf("ResumeGroup: %v", err)
+		}
+
+		// StopGroup cancels bot_2's resumed turn pending call.
+		r3, err := st.ReserveBotToolCall(ctx, tok2, 2, "f02_probe", "stop-3", json.RawMessage(`{}`), 1600)
+		if err != nil {
+			t.Fatalf("reserve 3: %v", err)
+		}
+		if err := st.StopGroup(ctx, gid, 1700); err != nil {
+			t.Fatalf("StopGroup: %v", err)
+		}
+		c3, _ := st.GetToolCallByCallID(ctx, gid, r3.BotID, "stop-3")
+		if c3.Status != ToolCallStatusCancelled {
+			t.Fatalf("after StopGroup pending call = %s; want cancelled", c3.Status)
+		}
+	})
+
+	t.Run("set_max_turns_completes_group_and_cancels_pending", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		// Advance to turnSeq 3.
+		_, _ = st.SubmitBotReply(ctx, d.Members[0].AgentToken, 1, "m1", 1100)
+		_, _ = st.SubmitBotReply(ctx, d.Members[1].AgentToken, 2, "m2", 1200)
+
+		r3, err := st.ReserveBotToolCall(ctx, d.Members[0].AgentToken, 3, "f02_probe", "maxturn-3", json.RawMessage(`{}`), 1300)
+		if err != nil {
+			t.Fatalf("reserve turn 3: %v", err)
+		}
+		// Setting maxTurns = 3 keeps turnSeq 3 running -> pending call stays valid.
+		if err := st.SetMaxTurns(ctx, gid, 3, 1350); err != nil {
+			t.Fatalf("SetMaxTurns(3): %v", err)
+		}
+		keep, _ := st.GetToolCallByCallID(ctx, gid, r3.BotID, "maxturn-3")
+		if keep.Status != ToolCallStatusPending {
+			t.Fatalf("SetMaxTurns(3) wrongly cancelled active turn 3: %s", keep.Status)
+		}
+		// Setting maxTurns = 2 (< turnSeq 3) completes the group and must cancel turn 3 pending call.
+		if err := st.SetMaxTurns(ctx, gid, 2, 1400); err != nil {
+			t.Fatalf("SetMaxTurns(2): %v", err)
+		}
+		done, _ := st.GetToolCallByCallID(ctx, gid, r3.BotID, "maxturn-3")
+		if done.Status != ToolCallStatusCancelled {
+			t.Fatalf("SetMaxTurns(2) status = %s; want cancelled", done.Status)
+		}
+	})
+}
+
+func TestMigration9UpgradeFromV8PreservesRowsWithNullExecutionStarted(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "upgrade_v8.db")
+	key := make([]byte, 32)
+	ctx := context.Background()
+
+	s1, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	gid, d, _ := setupReservedToolFixture(t, s1, "auto_round_robin", []MemberInput{
+		{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+		{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+	})
+	res, err := s1.ReserveBotToolCall(ctx, d.Members[0].AgentToken, 1, "f02_probe", "legacy-v8-call", json.RawMessage(`{}`), 1000)
+	if err != nil {
+		t.Fatalf("ReserveBotToolCall: %v", err)
+	}
+
+	// Roll back to v8 schema (no execution_started_at column) keeping existing row.
+	for _, stmt := range []string{
+		"DROP INDEX IF EXISTS idx_tool_calls_quota_epoch",
+		"ALTER TABLE tool_calls DROP COLUMN execution_started_at",
+		"DELETE FROM schema_migrations WHERE version = 9",
+	} {
+		if _, err := s1.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("downgrade %q: %v", stmt, err)
+		}
+	}
+	_ = s1.Close()
+
+	s2, err := Open(dbPath, key)
+	if err != nil {
+		t.Fatalf("Open upgrade to v9: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	got, err := s2.GetToolCallByCallID(ctx, gid, "bot_1", "legacy-v8-call")
+	if err != nil {
+		t.Fatalf("GetToolCallByCallID after upgrade: %v", err)
+	}
+	if got.ExecutionStartedAt != nil {
+		t.Fatalf("existing pre-v9 row ExecutionStartedAt = %v; want nil", *got.ExecutionStartedAt)
+	}
+	if err := s2.MarkToolCallExecutionStartedForTurn(ctx, res.ToolCall.ID, gid, "bot_1", 1, 1, 2000); err != nil {
+		t.Fatalf("MarkToolCallExecutionStartedForTurn after upgrade: %v", err)
+	}
+	updated, _ := s2.GetToolCallByCallID(ctx, gid, "bot_1", "legacy-v8-call")
+	if updated.ExecutionStartedAt == nil || *updated.ExecutionStartedAt != 2000 {
+		t.Fatalf("after mark started, ExecutionStartedAt = %v; want 2000", updated.ExecutionStartedAt)
+	}
+}
+
+func TestQuota_ExecutionStartedLifecycleAndPauseResume(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("cancelled_before_start_does_not_consume_quota", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, toolID := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		if err := st.SetMemberTool(ctx, gid, "bot_1", toolID, true, 1); err != nil {
+			t.Fatalf("SetMemberTool: %v", err)
+		}
+		tok1 := d.Members[0].AgentToken
+
+		r1, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "prestart-1", json.RawMessage(`{}`), 1100)
+		if err != nil {
+			t.Fatalf("reserve 1: %v", err)
+		}
+		// Pause and resume before MarkToolCallExecutionStartedForTurn runs:
+		// reservation is cancelled with execution_started_at = NULL.
+		if err := st.PauseGroup(ctx, gid, 1200); err != nil {
+			t.Fatalf("PauseGroup: %v", err)
+		}
+		if err := st.ResumeGroup(ctx, gid, 1300); err != nil {
+			t.Fatalf("ResumeGroup: %v", err)
+		}
+		c1, _ := st.GetToolCallByCallID(ctx, gid, r1.BotID, "prestart-1")
+		if c1.Status != ToolCallStatusCancelled || c1.ExecutionStartedAt != nil {
+			t.Fatalf("prestart call = %+v; want cancelled with nil ExecutionStartedAt", c1)
+		}
+
+		// Retrying with a new callId in the same logical turn succeeds because execution never started.
+		r2, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "prestart-2", json.RawMessage(`{}`), 1400)
+		if err != nil {
+			t.Fatalf("retry after unstarted cancel failed: %v", err)
+		}
+		if !r2.Created || r2.TurnEpoch != r1.TurnEpoch {
+			t.Fatalf("unexpected retry reservation: %+v", r2)
+		}
+	})
+
+	t.Run("started_then_cancelled_keeps_quota_consumed_across_pause_resume", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, toolID := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		if err := st.SetMemberTool(ctx, gid, "bot_1", toolID, true, 1); err != nil {
+			t.Fatalf("SetMemberTool: %v", err)
+		}
+		tok1 := d.Members[0].AgentToken
+
+		r1, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "started-cancel-1", json.RawMessage(`{}`), 1100)
+		if err != nil {
+			t.Fatalf("reserve 1: %v", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, gid, "bot_1", r1.TurnSeq, r1.TurnEpoch, 1150); err != nil {
+			t.Fatalf("MarkToolCallExecutionStartedForTurn: %v", err)
+		}
+
+		// Pause marks the started reservation cancelled, then Resume preserves the same turn_epoch.
+		if err := st.PauseGroup(ctx, gid, 1200); err != nil {
+			t.Fatalf("PauseGroup: %v", err)
+		}
+		if err := st.ResumeGroup(ctx, gid, 1300); err != nil {
+			t.Fatalf("ResumeGroup: %v", err)
+		}
+		gAfter, _ := st.GetGroup(ctx, gid)
+		if gAfter.TurnEpoch != r1.TurnEpoch || gAfter.TurnSeq != r1.TurnSeq {
+			t.Fatalf("pause+resume unexpectedly mutated logical turn: before=(%d,%d) after=(%d,%d)",
+				r1.TurnSeq, r1.TurnEpoch, gAfter.TurnSeq, gAfter.TurnEpoch)
+		}
+
+		c1, _ := st.GetToolCallByCallID(ctx, gid, "bot_1", "started-cancel-1")
+		if c1.Status != ToolCallStatusCancelled || c1.ExecutionStartedAt == nil || *c1.ExecutionStartedAt != 1150 {
+			t.Fatalf("started-then-cancelled row = %+v; want cancelled with ExecutionStartedAt=1150", c1)
+		}
+
+		// New callId in the resumed logical turn must be rejected because quota is still consumed.
+		_, err = st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "started-cancel-2", json.RawMessage(`{}`), 1400)
+		var limitErr *ToolTurnLimitError
+		if !errors.As(err, &limitErr) {
+			t.Fatalf("expected *ToolTurnLimitError after pause/resume of started call, got %v", err)
+		}
+
+		// Replaying the original started-cancelled callId still returns its cached terminal state.
+		replay, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "started-cancel-1", json.RawMessage(`{}`), 1450)
+		if err != nil || replay.Created || replay.ToolCall.Status != ToolCallStatusCancelled {
+			t.Fatalf("idempotent replay of started-cancelled call = %+v, err=%v", replay, err)
+		}
+
+		// Skipping away and back advances turn_epoch, granting a fresh quota for the new turn assignment.
+		if err := st.SkipCurrentTurn(ctx, gid, 1500); err != nil {
+			t.Fatalf("skip 1: %v", err)
+		}
+		if err := st.SkipCurrentTurn(ctx, gid, 1600); err != nil {
+			t.Fatalf("skip 2: %v", err)
+		}
+		rFresh, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "fresh-epoch-call", json.RawMessage(`{}`), 1700)
+		if err != nil || !rFresh.Created || rFresh.TurnEpoch != 3 {
+			t.Fatalf("fresh epoch reservation = %+v, err=%v; want Created=true TurnEpoch=3", rFresh, err)
+		}
+	})
+
+	t.Run("mark_execution_started_rejects_stale_cancelled_already_started_and_db_errors", func(t *testing.T) {
+		st := openTestStoreKeyed(t)
+		gid, d, _ := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+			{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+			{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+		})
+		tok1 := d.Members[0].AgentToken
+
+		r1, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "guard-1", json.RawMessage(`{}`), 1100)
+		if err != nil {
+			t.Fatalf("reserve 1: %v", err)
+		}
+
+		// Identity mismatches and missing group are rejected without setting execution_started_at.
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, 999999, "bot_1", 1, 1, 1110); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("missing group err=%v; want ErrNotFound", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, gid, "bot_2", 1, 1, 1110); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("wrong bot err=%v; want ErrCallNotPending", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, gid, "bot_1", 2, 1, 1110); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("wrong seq err=%v; want ErrCallNotPending", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, gid, "bot_1", 1, 9, 1110); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("wrong epoch err=%v; want ErrCallNotPending", err)
+		}
+
+		// Valid start succeeds once and refuses duplicate start.
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, gid, "bot_1", 1, 1, 1120); err != nil {
+			t.Fatalf("first MarkToolCallExecutionStartedForTurn: %v", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r1.ToolCall.ID, gid, "bot_1", 1, 1, 1130); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("duplicate start err=%v; want ErrCallNotPending", err)
+		}
+
+		// Reserve second call, cancel it before start, then verify MarkToolCallExecutionStartedForTurn rejects it.
+		r2, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "guard-2", json.RawMessage(`{}`), 1140)
+		if err != nil {
+			t.Fatalf("reserve 2: %v", err)
+		}
+		if err := st.CancelPendingToolCalls(ctx, gid, 1150); err != nil {
+			t.Fatalf("CancelPendingToolCalls: %v", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r2.ToolCall.ID, gid, "bot_1", 1, 1, 1160); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("cancelled row start err=%v; want ErrCallNotPending", err)
+		}
+		c2, _ := st.GetToolCallByCallID(ctx, gid, "bot_1", "guard-2")
+		if c2.ExecutionStartedAt != nil {
+			t.Fatalf("cancelled row got ExecutionStartedAt=%v; want nil", *c2.ExecutionStartedAt)
+		}
+
+		// Stale turn (skip while r3 pending) rejects start without consuming quota.
+		r3, err := st.ReserveBotToolCall(ctx, tok1, 1, "f02_probe", "guard-3", json.RawMessage(`{}`), 1170)
+		if err != nil {
+			t.Fatalf("reserve 3: %v", err)
+		}
+		if err := st.SkipCurrentTurn(ctx, gid, 1180); err != nil {
+			t.Fatalf("SkipCurrentTurn: %v", err)
+		}
+		if err := st.MarkToolCallExecutionStartedForTurn(ctx, r3.ToolCall.ID, gid, "bot_1", r3.TurnSeq, r3.TurnEpoch, 1190); !errors.Is(err, ErrCallNotPending) {
+			t.Fatalf("stale turn start err=%v; want ErrCallNotPending", err)
+		}
+	})
+}
+
+func TestCancelAllPendingToolCallsPreservesExecutionStartedAt(t *testing.T) {
+	st := openTestStoreKeyed(t)
+	ctx := context.Background()
+
+	gid, d, toolID := setupReservedToolFixture(t, st, "auto_round_robin", []MemberInput{
+		{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+		{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+	})
+	if err := st.SetMemberTool(ctx, gid, "bot_1", toolID, true, 1); err != nil {
+		t.Fatalf("SetMemberTool: %v", err)
+	}
+	if err := st.SetMemberTool(ctx, gid, "bot_2", toolID, true, 2); err != nil {
+		t.Fatalf("SetMemberTool bot_2: %v", err)
+	}
+
+	// 1. Historical pre-v9 pending row (turn_epoch = 0, execution_started_at = NULL).
+	if _, err := st.db.ExecContext(ctx, `
+		INSERT INTO tool_calls
+		  (group_id, bot_id, tool_id, call_id, turn_seq, turn_epoch, status, arguments, created_at)
+		VALUES (?, 'bot_2', ?, 'hist-null', 1, 0, 'pending', '{}', 500)`,
+		gid, toolID); err != nil {
+		t.Fatalf("insert historical pending row: %v", err)
+	}
+
+	// 2. Current-schema pending unstarted row (bot_2, turn_epoch = 1, execution_started_at = NULL).
+	if _, err := st.db.ExecContext(ctx, `
+		INSERT INTO tool_calls
+		  (group_id, bot_id, tool_id, call_id, turn_seq, turn_epoch, status, arguments, created_at)
+		VALUES (?, 'bot_2', ?, 'cur-unstarted', 1, 1, 'pending', '{}', 900)`,
+		gid, toolID); err != nil {
+		t.Fatalf("insert unstarted row: %v", err)
+	}
+
+	// 3. Current-schema pending STARTED row (bot_1, turn_epoch = 1, max_calls_per_turn = 1).
+	rStarted, err := st.ReserveBotToolCall(ctx, d.Members[0].AgentToken, 1, "f02_probe", "cur-started", json.RawMessage(`{}`), 1000)
+	if err != nil {
+		t.Fatalf("ReserveBotToolCall started: %v", err)
+	}
+	const startedAt = int64(1050)
+	if err := st.MarkToolCallExecutionStartedForTurn(ctx, rStarted.ToolCall.ID, gid, "bot_1", rStarted.TurnSeq, rStarted.TurnEpoch, startedAt); err != nil {
+		t.Fatalf("MarkToolCallExecutionStartedForTurn: %v", err)
+	}
+
+	// Run startup recovery twice to verify idempotency and preservation of execution_started_at.
+	if err := st.CancelAllPendingToolCalls(ctx, 2000); err != nil {
+		t.Fatalf("first CancelAllPendingToolCalls: %v", err)
+	}
+	if err := st.CancelAllPendingToolCalls(ctx, 2500); err != nil {
+		t.Fatalf("second CancelAllPendingToolCalls: %v", err)
+	}
+
+	// Historical row: cancelled with 'cancelled on startup' and ExecutionStartedAt remains nil.
+	hist, err := st.GetToolCallByCallID(ctx, gid, "bot_2", "hist-null")
+	if err != nil {
+		t.Fatalf("get hist: %v", err)
+	}
+	if hist.Status != ToolCallStatusCancelled || hist.ErrorMsg != "cancelled on startup" || hist.ExecutionStartedAt != nil {
+		t.Fatalf("historical row = %+v; want cancelled/'cancelled on startup'/nil ExecutionStartedAt", hist)
+	}
+	if hist.CompletedAt != 2000 {
+		t.Fatalf("second CancelAllPendingToolCalls overwrote CompletedAt: got %d want 2000", hist.CompletedAt)
+	}
+
+	// Unstarted current row: cancelled with nil ExecutionStartedAt.
+	unstarted, err := st.GetToolCallByCallID(ctx, gid, "bot_2", "cur-unstarted")
+	if err != nil {
+		t.Fatalf("get unstarted: %v", err)
+	}
+	if unstarted.Status != ToolCallStatusCancelled || unstarted.ErrorMsg != "cancelled on startup" || unstarted.ExecutionStartedAt != nil {
+		t.Fatalf("unstarted row = %+v; want cancelled/'cancelled on startup'/nil ExecutionStartedAt", unstarted)
+	}
+
+	// Started current row: cancelled with ExecutionStartedAt strictly preserved!
+	started, err := st.GetToolCallByCallID(ctx, gid, "bot_1", "cur-started")
+	if err != nil {
+		t.Fatalf("get started: %v", err)
+	}
+	if started.Status != ToolCallStatusCancelled || started.ErrorMsg != "cancelled on startup" {
+		t.Fatalf("started status/error = %+v; want cancelled/'cancelled on startup'", started)
+	}
+	if started.ExecutionStartedAt == nil || *started.ExecutionStartedAt != startedAt {
+		t.Fatalf("started ExecutionStartedAt = %v; want %d preserved", started.ExecutionStartedAt, startedAt)
+	}
+
+	// Quota check after startup recovery:
+	// bot_1 (max 1) had its started call cancelled -> quota remains consumed!
+	_, err = st.ReserveBotToolCall(ctx, d.Members[0].AgentToken, 1, "f02_probe", "bot1-after-recovery", json.RawMessage(`{}`), 3000)
+	var limitErr *ToolTurnLimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("expected *ToolTurnLimitError for bot_1 started call after startup recovery, got %v", err)
+	}
+
+	// Unstarted call belonging to bot_1 would still be retryable; verify directly on a group
+	// where bot_1 has an unstarted cancelled call and max_calls_per_turn = 1.
+	st2 := openTestStoreKeyed(t)
+	gid2, d2, toolID2 := setupReservedToolFixture(t, st2, "auto_round_robin", []MemberInput{
+		{Name: "Bot1", RoleTitle: "r1", AccentColor: "#3B82F6"},
+		{Name: "Bot2", RoleTitle: "r2", AccentColor: "#A855F7"},
+	})
+	if err := st2.SetMemberTool(ctx, gid2, "bot_1", toolID2, true, 1); err != nil {
+		t.Fatalf("SetMemberTool gid2: %v", err)
+	}
+	if _, err := st2.ReserveBotToolCall(ctx, d2.Members[0].AgentToken, 1, "f02_probe", "unstarted-before-crash", json.RawMessage(`{}`), 1000); err != nil {
+		t.Fatalf("reserve gid2: %v", err)
+	}
+	if err := st2.CancelAllPendingToolCalls(ctx, 2000); err != nil {
+		t.Fatalf("CancelAllPendingToolCalls gid2: %v", err)
+	}
+	retry, err := st2.ReserveBotToolCall(ctx, d2.Members[0].AgentToken, 1, "f02_probe", "unstarted-retry-after-crash", json.RawMessage(`{}`), 3000)
+	if err != nil || !retry.Created {
+		t.Fatalf("unstarted call after startup recovery should allow retry, got %+v, err=%v", retry, err)
 	}
 }

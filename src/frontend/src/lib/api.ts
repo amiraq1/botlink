@@ -91,6 +91,7 @@ export interface MemberView {
   name: string;
   roleTitle: string;
   isMock: boolean;
+  isManaged: boolean;
   accentColor: string;
   groupId: GroupId;
   botId: BotId;

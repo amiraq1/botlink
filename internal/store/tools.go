@@ -28,7 +28,22 @@ var (
 	// ErrCallNotPending is returned by CompleteToolCall when the target tool_call
 	// is not in 'pending' status (e.g. was cancelled by Kill Switch or already completed).
 	ErrCallNotPending = errors.New("tool call was cancelled or not in pending state")
+	// ErrToolNotFound indicates the requested tool does not exist.
+	ErrToolNotFound = errors.New("tool not found")
+	// ErrToolDisabled indicates the requested tool is disabled globally.
+	ErrToolDisabled = errors.New("tool is disabled")
+	// ErrToolNotAssigned indicates the tool is not enabled for this bot in this group.
+	ErrToolNotAssigned = errors.New("tool is not assigned to this bot")
 )
+
+// ToolTurnLimitError indicates the bot reached max_calls_per_turn for a tool.
+type ToolTurnLimitError struct {
+	Limit int64
+}
+
+func (e *ToolTurnLimitError) Error() string {
+	return fmt.Sprintf("maximum tool calls reached for this turn (limit: %d)", e.Limit)
+}
 
 // toolCallRetentionMs is how long completed/terminal tool_call rows are kept.
 // Default: 7 days. Override at startup via SetToolCallRetention.
@@ -163,20 +178,22 @@ const (
 // Arguments and Result are sanitised before storage; the full raw
 // content is never logged.
 type ToolCall struct {
-	ID          int64           `json:"id"`
-	GroupID     int64           `json:"groupId"`
-	BotID       string          `json:"botId"`
-	ToolID      int64           `json:"toolId"`
-	ToolName    string          `json:"toolName"` // denormalised via JOIN; empty if tool deleted
-	CallID      string          `json:"callId"`
-	TurnSeq     int64           `json:"turnSeq"`
-	Status      ToolCallStatus  `json:"status"`
-	Arguments   json.RawMessage `json:"arguments"`
-	Result      string          `json:"result"`
-	ErrorMsg    string          `json:"errorMsg,omitempty"`
-	DurationMs  int64           `json:"durationMs"`
-	CreatedAt   int64           `json:"createdAt"`
-	CompletedAt int64           `json:"completedAt,omitempty"`
+	ID                 int64           `json:"id"`
+	GroupID            int64           `json:"groupId"`
+	BotID              string          `json:"botId"`
+	ToolID             int64           `json:"toolId"`
+	ToolName           string          `json:"toolName"` // denormalised via JOIN; empty if tool deleted
+	CallID             string          `json:"callId"`
+	TurnSeq            int64           `json:"turnSeq"`
+	TurnEpoch          int64           `json:"turnEpoch"`
+	Status             ToolCallStatus  `json:"status"`
+	Arguments          json.RawMessage `json:"arguments"`
+	Result             string          `json:"result"`
+	ErrorMsg           string          `json:"errorMsg,omitempty"`
+	DurationMs         int64           `json:"durationMs"`
+	ExecutionStartedAt *int64          `json:"executionStartedAt,omitempty"`
+	CreatedAt          int64           `json:"createdAt"`
+	CompletedAt        int64           `json:"completedAt,omitempty"`
 }
 
 // ToolCallInsert carries the data needed to record a new pending call.
@@ -186,8 +203,20 @@ type ToolCallInsert struct {
 	ToolID    int64
 	CallID    string // client-supplied idempotency key
 	TurnSeq   int64
+	TurnEpoch int64
 	Arguments json.RawMessage // already validated JSON
 	CreatedAt int64
+}
+
+// ToolCallReserveResult is returned by ReserveBotToolCall.
+type ToolCallReserveResult struct {
+	ToolCall  *ToolCall
+	Tool      *Tool
+	Created   bool
+	GroupID   int64
+	BotID     string
+	TurnSeq   int64
+	TurnEpoch int64
 }
 
 // ---------------------------------------------------------------------------
@@ -271,9 +300,9 @@ func loadToolByID(ctx context.Context, q querier, id int64) (*Tool, error) {
 // tool name.  COALESCE guards the case where a tool_call row outlives the
 // associated tool (should not happen with CASCADE DELETE, but is defensive).
 const toolCallJoin = `SELECT tc.id, tc.group_id, tc.bot_id, tc.tool_id,
-	COALESCE(t.name, ''), tc.call_id, tc.turn_seq, tc.status,
+	COALESCE(t.name, ''), tc.call_id, tc.turn_seq, tc.turn_epoch, tc.status,
 	tc.arguments, tc.result, tc.error_msg, tc.duration_ms,
-	tc.created_at, tc.completed_at
+	tc.execution_started_at, tc.created_at, tc.completed_at
 FROM tool_calls tc LEFT JOIN tools t ON t.id = tc.tool_id`
 
 func scanToolCallRows(rows *sql.Rows) ([]ToolCall, error) {
@@ -281,11 +310,13 @@ func scanToolCallRows(rows *sql.Rows) ([]ToolCall, error) {
 	for rows.Next() {
 		var c ToolCall
 		var args, status string
+		var execStarted sql.NullInt64
 		if err := rows.Scan(&c.ID, &c.GroupID, &c.BotID, &c.ToolID, &c.ToolName,
-			&c.CallID, &c.TurnSeq, &status, &args, &c.Result, &c.ErrorMsg,
-			&c.DurationMs, &c.CreatedAt, &c.CompletedAt); err != nil {
+			&c.CallID, &c.TurnSeq, &c.TurnEpoch, &status, &args, &c.Result, &c.ErrorMsg,
+			&c.DurationMs, &execStarted, &c.CreatedAt, &c.CompletedAt); err != nil {
 			return nil, err
 		}
+		c.ExecutionStartedAt = nullInt(execStarted)
 		c.Status = ToolCallStatus(status)
 		if args == "" {
 			args = "{}"
@@ -764,10 +795,10 @@ func (s *Store) InsertToolCallPending(ctx context.Context, in ToolCallInsert) (*
 	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		res, err := conn.ExecContext(ctx, `
 			INSERT INTO tool_calls
-			  (group_id, bot_id, tool_id, call_id, turn_seq, status, arguments, created_at)
-			VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+			  (group_id, bot_id, tool_id, call_id, turn_seq, turn_epoch, status, arguments, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
 			ON CONFLICT (group_id, bot_id, call_id) DO NOTHING`,
-			in.GroupID, in.BotID, in.ToolID, in.CallID, in.TurnSeq, args, in.CreatedAt)
+			in.GroupID, in.BotID, in.ToolID, in.CallID, in.TurnSeq, in.TurnEpoch, args, in.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -801,6 +832,249 @@ func (s *Store) InsertToolCallPending(ctx context.Context, in ToolCallInsert) (*
 	return result, created, err
 }
 
+// ReserveBotToolCall atomically validates the bot's active turn, verifies tool
+// enablement and assignment, checks per-turn limits against turn_epoch, and
+// reserves a pending row (or returns an existing row for callId idempotency)
+// inside one BEGIN IMMEDIATE transaction. No network call occurs inside this tx.
+func (s *Store) ReserveBotToolCall(ctx context.Context, token string, expectedTurnSeq int64, toolName, callID string, arguments json.RawMessage, nowMs int64) (*ToolCallReserveResult, error) {
+	args := string(arguments)
+	if args == "" {
+		args = "{}"
+	}
+	var member *Member
+	var out *ToolCallReserveResult
+	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		m, err := loadMemberByToken(ctx, conn, token, s.key())
+		if err != nil {
+			return err
+		}
+		if m == nil {
+			return ErrNotFound
+		}
+		member = m
+
+		g, err := loadGroup(ctx, conn, m.GroupID)
+		if err != nil {
+			return err
+		}
+		if g.Status != "running" {
+			return wrapErr(ErrValidation, "group is not running (status: "+g.Status+")")
+		}
+		if g.TurnSeq != expectedTurnSeq {
+			return wrapErr(ErrValidation, "stale turn sequence")
+		}
+		if g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != m.BotID {
+			return wrapErr(ErrValidation, "it is not your turn")
+		}
+
+		tool, err := scanToolRow(conn.QueryRowContext(ctx, "SELECT "+toolCols+" FROM tools WHERE name = ?", toolName))
+		if errors.Is(err, ErrNotFound) {
+			return ErrToolNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !tool.Enabled {
+			return ErrToolDisabled
+		}
+
+		var assignEnabled int
+		var maxCalls int64
+		err = conn.QueryRowContext(ctx, `
+			SELECT enabled, max_calls_per_turn
+			FROM member_tools
+			WHERE group_id = ? AND bot_id = ? AND tool_id = ?`,
+			m.GroupID, m.BotID, tool.ID).Scan(&assignEnabled, &maxCalls)
+		if err == sql.ErrNoRows || (err == nil && assignEnabled == 0) {
+			return ErrToolNotAssigned
+		}
+		if err != nil {
+			return err
+		}
+
+		// Idempotent replay check before enforcing per-turn limit so a replay
+		// of an already-recorded callId still returns its cached result even at cap.
+		existing, err := loadToolCallByCallIDConn(ctx, conn, m.GroupID, m.BotID, callID)
+		if err == nil {
+			if existing.TurnSeq != g.TurnSeq || existing.TurnEpoch != g.TurnEpoch || existing.ToolID != tool.ID {
+				return wrapErr(ErrValidation, "callId already used for a different turn or tool")
+			}
+			out = &ToolCallReserveResult{
+				ToolCall:  existing,
+				Tool:      tool,
+				Created:   false,
+				GroupID:   m.GroupID,
+				BotID:     m.BotID,
+				TurnSeq:   g.TurnSeq,
+				TurnEpoch: g.TurnEpoch,
+			}
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+
+		var callsInTurn int64
+		if err := conn.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM tool_calls
+			WHERE group_id = ? AND bot_id = ? AND tool_id = ? AND turn_epoch = ?
+			  AND (status != 'cancelled' OR execution_started_at IS NOT NULL)`,
+			m.GroupID, m.BotID, tool.ID, g.TurnEpoch).Scan(&callsInTurn); err != nil {
+			return err
+		}
+		if callsInTurn >= maxCalls {
+			return &ToolTurnLimitError{Limit: maxCalls}
+		}
+
+		res, err := conn.ExecContext(ctx, `
+			INSERT INTO tool_calls
+			  (group_id, bot_id, tool_id, call_id, turn_seq, turn_epoch, status, arguments, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+			m.GroupID, m.BotID, tool.ID, callID, g.TurnSeq, g.TurnEpoch, args, nowMs)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		tc, err := loadToolCallByIDConn(ctx, conn, id)
+		if err != nil {
+			return err
+		}
+		out = &ToolCallReserveResult{
+			ToolCall:  tc,
+			Tool:      tool,
+			Created:   true,
+			GroupID:   m.GroupID,
+			BotID:     m.BotID,
+			TurnSeq:   g.TurnSeq,
+			TurnEpoch: g.TurnEpoch,
+		}
+		return nil
+	})
+	if member != nil {
+		s.touchPresence(*member, nowMs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MarkToolCallExecutionStartedForTurn atomically verifies that the target group,
+// active turn assignment, and pending unstarted tool_call row remain valid, and
+// durably records execution_started_at before external tool execution starts.
+func (s *Store) MarkToolCallExecutionStartedForTurn(ctx context.Context, id, groupID int64, botID string, expectedTurnSeq, expectedTurnEpoch, nowMs int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		g, err := loadGroup(ctx, conn, groupID)
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if g.Status != "running" ||
+			g.TurnSeq != expectedTurnSeq ||
+			g.TurnEpoch != expectedTurnEpoch ||
+			g.CurrentTurnBotID == nil ||
+			*g.CurrentTurnBotID != botID {
+			return ErrCallNotPending
+		}
+
+		res, err := conn.ExecContext(ctx, `
+			UPDATE tool_calls
+			SET execution_started_at = ?
+			WHERE id = ?
+			  AND group_id = ?
+			  AND bot_id = ?
+			  AND turn_seq = ?
+			  AND turn_epoch = ?
+			  AND status = 'pending'
+			  AND execution_started_at IS NULL`,
+			nowMs, id, groupID, botID, expectedTurnSeq, expectedTurnEpoch)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrCallNotPending
+		}
+		return nil
+	})
+}
+
+// CompleteToolCallForTurn atomically verifies that the group still holds the exact
+// reserved turn (status='running', turn_seq, turn_epoch, current_turn_bot_id)
+// before committing a terminal status. If the turn moved or ended, any matching
+// pending row is updated to cancelled and committed before ErrCallNotPending is
+// returned. Missing groups return ErrNotFound when no matching pending row was
+// present; actual database errors roll back and are propagated directly.
+func (s *Store) CompleteToolCallForTurn(ctx context.Context, id, groupID int64, botID string, expectedTurnSeq, expectedTurnEpoch int64, status ToolCallStatus, result, errorMsg string, durationMs, nowMs int64) error {
+	var postErr error
+	txErr := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		g, err := loadGroup(ctx, conn, groupID)
+		groupMissing := errors.Is(err, ErrNotFound)
+		if err != nil && !groupMissing {
+			return err
+		}
+
+		stillCurrent := !groupMissing &&
+			g.Status == "running" &&
+			g.TurnSeq == expectedTurnSeq &&
+			g.TurnEpoch == expectedTurnEpoch &&
+			g.CurrentTurnBotID != nil &&
+			*g.CurrentTurnBotID == botID
+
+		if !stillCurrent {
+			ids, err := cancelToolCallsReturningIDs(ctx, conn, `
+				UPDATE tool_calls
+				SET status = 'cancelled', error_msg = 'turn was interrupted', duration_ms = ?, completed_at = ?
+				WHERE id = ? AND group_id = ? AND bot_id = ? AND turn_seq = ? AND turn_epoch = ? AND status = 'pending'
+				RETURNING id`,
+				durationMs, nowMs, id, groupID, botID, expectedTurnSeq, expectedTurnEpoch)
+			if err != nil {
+				return err
+			}
+			if groupMissing && len(ids) == 0 {
+				postErr = ErrNotFound
+				return nil
+			}
+			postErr = ErrCallNotPending
+			return nil
+		}
+
+		res, err := conn.ExecContext(ctx, `
+			UPDATE tool_calls
+			SET status = ?, result = ?, error_msg = ?, duration_ms = ?, completed_at = ?
+			WHERE id = ? AND group_id = ? AND bot_id = ? AND turn_seq = ? AND turn_epoch = ? AND status = 'pending'`,
+			string(status), result, errorMsg, durationMs, nowMs,
+			id, groupID, botID, expectedTurnSeq, expectedTurnEpoch)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			postErr = ErrCallNotPending
+			return nil
+		}
+		return nil
+	})
+	if txErr != nil {
+		return txErr
+	}
+	return postErr
+}
+
 // CompleteToolCall updates a pending call to its terminal state.
 // The WHERE clause includes `status = 'pending'` so a raced concurrent
 // cancellation (Kill Switch) cannot be overwritten. If 0 rows were affected,
@@ -829,17 +1103,65 @@ func (s *Store) CompleteToolCall(ctx context.Context, id int64, status ToolCallS
 	})
 }
 
+func cancelToolCallsReturningIDs(ctx context.Context, conn *sql.Conn, query string, args ...any) ([]int64, error) {
+	rows, err := conn.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		noteCancelledToolCalls(ctx, ids...)
+	}
+	return ids, nil
+}
+
+func cancelPendingToolCallsTx(ctx context.Context, conn *sql.Conn, groupID int64, nowMs int64) error {
+	_, err := cancelToolCallsReturningIDs(ctx, conn, `
+		UPDATE tool_calls
+		SET status = 'cancelled', error_msg = 'turn was interrupted', completed_at = ?
+		WHERE group_id = ? AND status = 'pending'
+		RETURNING id`,
+		nowMs, groupID)
+	return err
+}
+
+func cancelPendingToolCallsForTurnTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnSeq, turnEpoch, nowMs int64) error {
+	_, err := cancelToolCallsReturningIDs(ctx, conn, `
+		UPDATE tool_calls
+		SET status = 'cancelled', error_msg = 'turn was interrupted', completed_at = ?
+		WHERE group_id = ? AND bot_id = ? AND turn_seq = ? AND turn_epoch = ? AND status = 'pending'
+		RETURNING id`,
+		nowMs, groupID, botID, turnSeq, turnEpoch)
+	return err
+}
+
+func cancelPendingToolCallsForBotTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, nowMs int64) error {
+	_, err := cancelToolCallsReturningIDs(ctx, conn, `
+		UPDATE tool_calls
+		SET status = 'cancelled', error_msg = 'turn was interrupted', completed_at = ?
+		WHERE group_id = ? AND bot_id = ? AND status = 'pending'
+		RETURNING id`,
+		nowMs, groupID, botID)
+	return err
+}
+
 // CancelPendingToolCalls marks all pending tool_calls for a group as
 // "cancelled".  Called on Kill Switch, pause, and stop to ensure running
 // tool executions don't commit stale results.
 func (s *Store) CancelPendingToolCalls(ctx context.Context, groupID int64, nowMs int64) error {
 	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, `
-			UPDATE tool_calls
-			SET status = 'cancelled', completed_at = ?
-			WHERE group_id = ? AND status = 'pending'`,
-			nowMs, groupID)
-		return err
+		return cancelPendingToolCallsTx(ctx, conn, groupID, nowMs)
 	})
 }
 
@@ -848,10 +1170,11 @@ func (s *Store) CancelPendingToolCalls(ctx context.Context, groupID int64, nowMs
 // by a previous crash or abrupt shutdown.
 func (s *Store) CancelAllPendingToolCalls(ctx context.Context, nowMs int64) error {
 	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, `
+		_, err := cancelToolCallsReturningIDs(ctx, conn, `
 			UPDATE tool_calls
-			SET status = 'cancelled', completed_at = ?
-			WHERE status = 'pending'`,
+			SET status = 'cancelled', error_msg = 'cancelled on startup', completed_at = ?
+			WHERE status = 'pending'
+			RETURNING id`,
 			nowMs)
 		return err
 	})

@@ -134,15 +134,16 @@ type Member struct {
 	RoleTitle   string `json:"roleTitle"`
 	AccentColor string `json:"accentColor"`
 	IsMock      bool   `json:"isMock"`
-	// IsManaged marks a member whose replies the server writes. Such a member
-	// has no token and must count as available for turn routing even before
-	// its first run; a disabled managed agent is not marked here.
-	IsManaged  bool   `json:"isManaged"`
-	AgentToken string `json:"agentToken"`
-	TokenHash  string `json:"-"`
-	TokenEnc   string `json:"-"`
-	LastSeenAt int64  `json:"lastSeenAt"`
-	Online     bool   `json:"online"`
+	// IsManaged marks a member managed via managed_agents (enabled or disabled).
+	// ManagedEnabled tracks whether that managed agent is enabled so disabled
+	// managed agents do not count as automatically online for turn routing.
+	IsManaged      bool   `json:"isManaged"`
+	ManagedEnabled bool   `json:"-"`
+	AgentToken     string `json:"agentToken"`
+	TokenHash      string `json:"-"`
+	TokenEnc       string `json:"-"`
+	LastSeenAt     int64  `json:"lastSeenAt"`
+	Online         bool   `json:"online"`
 }
 
 type Message struct {
@@ -252,8 +253,9 @@ type Store struct {
 
 	lastPruneMaxID atomic.Int64
 
-	changeMu sync.Mutex
-	onChange func(int64)
+	changeMu     sync.Mutex
+	onChange     func(int64)
+	onToolCancel func([]int64)
 
 	turnTimeoutMs int64
 }
@@ -268,6 +270,9 @@ func (s *Store) SetEncryptionKey(key []byte) {
 func (s *Store) key() []byte {
 	return s.encryptionKey
 }
+
+// CurrentSchemaVersion is the latest SQLite migration version applied by Open.
+const CurrentSchemaVersion = 10
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -295,6 +300,26 @@ func (s *Store) notifyGroup(id int64) {
 	s.changeMu.Unlock()
 	if fn != nil {
 		fn(id)
+	}
+}
+
+// SetToolCancelHook registers a callback invoked strictly after a write
+// transaction commits when pending tool_calls rows were marked cancelled.
+func (s *Store) SetToolCancelHook(fn func(callIDs []int64)) {
+	s.changeMu.Lock()
+	s.onToolCancel = fn
+	s.changeMu.Unlock()
+}
+
+func (s *Store) notifyToolCancels(ids []int64) {
+	if len(ids) == 0 {
+		return
+	}
+	s.changeMu.Lock()
+	fn := s.onToolCancel
+	s.changeMu.Unlock()
+	if fn != nil {
+		fn(append([]int64(nil), ids...))
 	}
 }
 
@@ -567,8 +592,13 @@ func (s *Store) MemberExistsByToken(ctx context.Context, token string) (bool, er
 	if s.ro != nil {
 		db = s.ro
 	}
-	err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM bot_members WHERE token_hash = ?",
+	err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM bot_members b
+		WHERE b.token_hash = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM managed_agents ma
+			WHERE ma.group_id = b.group_id AND ma.bot_id = b.bot_id
+		  )`,
 		h).Scan(&count)
 	if err != nil {
 		return false, err
@@ -1006,6 +1036,53 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_open
 				return err
 			},
 		},
+		{
+			version: 8,
+			name:    "008_tool_calls_turn_epoch",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				if _, err := ensureConnColumn(ctx, conn, "tool_calls", "turn_epoch",
+					"INTEGER NOT NULL DEFAULT 0"); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_tool_calls_turn_epoch
+  ON tool_calls(group_id, bot_id, tool_id, turn_epoch, status);
+`)
+				return err
+			},
+		},
+		{
+			version: 9,
+			name:    "009_tool_calls_execution_started",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				if _, err := ensureConnColumn(ctx, conn, "tool_calls", "execution_started_at",
+					"INTEGER NULL"); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_tool_calls_quota_epoch
+  ON tool_calls(group_id, bot_id, tool_id, turn_epoch, status, execution_started_at);
+`)
+				return err
+			},
+		},
+		{
+			version: 10,
+			name:    "010_revoke_managed_agent_tokens",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				_, err := conn.ExecContext(ctx, `
+UPDATE bot_members
+SET token_hash = '', token_enc = ''
+WHERE (token_hash != '' OR token_enc != '')
+  AND EXISTS (
+    SELECT 1 FROM managed_agents ma
+    WHERE ma.group_id = bot_members.group_id
+      AND ma.bot_id = bot_members.bot_id
+  );
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1359,7 +1436,12 @@ func (s *Store) immediateTx(ctx context.Context, fn func(ctx context.Context, co
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	connClosed := false
+	defer func() {
+		if !connClosed {
+			_ = conn.Close()
+		}
+	}()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -1372,14 +1454,21 @@ func (s *Store) immediateTx(ctx context.Context, fn func(ctx context.Context, co
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
 	}
+	// Release the write connection before invoking any post-commit hooks.
+	_ = conn.Close()
+	connClosed = true
 	for id := range changes.ids {
 		s.notifyGroup(id)
+	}
+	if len(changes.cancelledCalls) > 0 {
+		s.notifyToolCancels(changes.cancelledCalls)
 	}
 	return nil
 }
 
 type txChanges struct {
-	ids map[int64]struct{}
+	ids            map[int64]struct{}
+	cancelledCalls []int64
 }
 
 type txChangesKey struct{}
@@ -1388,6 +1477,17 @@ type txChangesKey struct{}
 func noteChange(ctx context.Context, id int64) {
 	if changes, ok := ctx.Value(txChangesKey{}).(*txChanges); ok {
 		changes.ids[id] = struct{}{}
+	}
+}
+
+// noteCancelledToolCalls records cancelled pending tool_call row IDs so their
+// in-memory execution contexts can be cancelled after COMMIT succeeds.
+func noteCancelledToolCalls(ctx context.Context, ids ...int64) {
+	if len(ids) == 0 {
+		return
+	}
+	if changes, ok := ctx.Value(txChangesKey{}).(*txChanges); ok {
+		changes.cancelledCalls = append(changes.cancelledCalls, ids...)
 	}
 }
 
@@ -1447,7 +1547,7 @@ func capText(t string, limit int) string {
 }
 
 func isOnline(m Member, nowMs int64) bool {
-	return m.IsMock || m.IsManaged || nowMs-m.LastSeenAt <= OnlineWindowMs
+	return m.IsMock || m.ManagedEnabled || nowMs-m.LastSeenAt <= OnlineWindowMs
 }
 
 func sortMembers(ms []Member) {
@@ -1531,9 +1631,10 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 	rows, err := q.QueryContext(ctx,
 		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.accent_color, b.is_mock,
 		        b.token_hash, b.token_enc, b.last_seen_at,
-		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END
+		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
+		        COALESCE(ma.enabled, 0)
 		 FROM bot_members b
-		 LEFT JOIN managed_agents ma ON ma.group_id = b.group_id AND ma.bot_id = b.bot_id AND ma.enabled = 1
+		 LEFT JOIN managed_agents ma ON ma.group_id = b.group_id AND ma.bot_id = b.bot_id
 		 WHERE b.group_id = ?`, groupID)
 	if err != nil {
 		return nil, err
@@ -1544,12 +1645,14 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 		var m Member
 		var isMock int
 		var isManaged int
+		var managedEnabled int
 		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.AccentColor,
-			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt, &isManaged); err != nil {
+			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
 		m.IsManaged = isManaged != 0
+		m.ManagedEnabled = managedEnabled != 0
 		if m.TokenEnc != "" && len(key) >= 32 {
 			if dec, err := DecryptToken(key, m.TokenEnc, MemberAAD(m.GroupID, m.BotID)); err == nil {
 				m.AgentToken = dec
@@ -1572,9 +1675,10 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.accent_color, b.is_mock, b.last_seen_at,
-		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END
+		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
+		        COALESCE(ma.enabled, 0)
 		 FROM bot_members b
-		 LEFT JOIN managed_agents ma ON ma.group_id = b.group_id AND ma.bot_id = b.bot_id AND ma.enabled = 1
+		 LEFT JOIN managed_agents ma ON ma.group_id = b.group_id AND ma.bot_id = b.bot_id
 		 WHERE b.group_id = ?`, groupID)
 	if err != nil {
 		return nil, err
@@ -1585,12 +1689,14 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 		var m Member
 		var isMock int
 		var isManaged int
+		var managedEnabled int
 		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.AccentColor,
-			&isMock, &m.LastSeenAt, &isManaged); err != nil {
+			&isMock, &m.LastSeenAt, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
 		m.IsManaged = isManaged != 0
+		m.ManagedEnabled = managedEnabled != 0
 		ms = append(ms, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -1641,9 +1747,15 @@ func loadMemberByToken(ctx context.Context, q querier, token string, key []byte)
 	var m Member
 	var isMock int
 	h := HashToken(token)
-	err := q.QueryRowContext(ctx,
-		`SELECT group_id, bot_id, name, role_title, accent_color, is_mock, token_hash, token_enc, last_seen_at
-		 FROM bot_members WHERE token_hash = ?`, h).
+	err := q.QueryRowContext(ctx, `
+		SELECT b.group_id, b.bot_id, b.name, b.role_title, b.accent_color, b.is_mock,
+		       b.token_hash, b.token_enc, b.last_seen_at
+		FROM bot_members b
+		WHERE b.token_hash = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM managed_agents ma
+			WHERE ma.group_id = b.group_id AND ma.bot_id = b.bot_id
+		  )`, h).
 		Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.AccentColor,
 			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt)
 	if err == sql.ErrNoRows {

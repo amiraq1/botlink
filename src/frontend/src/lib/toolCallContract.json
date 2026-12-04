@@ -1,0 +1,8 @@
+{
+  "payload": {
+    "expectedTurnSeq": "<current-turnSeq-from-room-state>",
+    "tool": "<name>",
+    "arguments": {},
+    "callId": "<unique-uuid-or-id-for-each-call>"
+  }
+}

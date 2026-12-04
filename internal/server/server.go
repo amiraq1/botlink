@@ -63,6 +63,15 @@ type Config struct {
 	Clock func() int64
 }
 
+type activeToolExecution struct {
+	groupID    int64
+	botID      string
+	turnSeq    int64
+	turnEpoch  int64
+	toolCallID int64
+	cancel     context.CancelFunc
+}
+
 type Server struct {
 	cfg           Config
 	store         *store.Store
@@ -101,9 +110,8 @@ type Server struct {
 	llmTransport    http.RoundTripper
 	providerBaseURL string
 
-	toolCancelsMu sync.Mutex
-	toolCancels   map[int64]map[uint64]context.CancelFunc
-	toolCancelSeq uint64
+	toolCancelsMu   sync.Mutex
+	activeToolExecs map[int64]activeToolExecution
 
 	broker       *eventBroker
 	sched        *turnScheduler
@@ -111,7 +119,9 @@ type Server struct {
 	streamCtx    context.Context
 	streamCancel context.CancelFunc
 
-	onBeforeGetRoomState func() // hook for testing concurrent token mutation
+	onBeforeGetRoomState     func()      // hook for testing concurrent token mutation
+	onBeforeRegisterToolExec func(int64) // hook for testing pre-registration race
+	onBeforeMarkToolStarted  func(int64) // hook for testing pre-start cancellation race
 }
 
 const (
@@ -158,11 +168,11 @@ func New(cfg Config, st *store.Store) *Server {
 		badTokenLimiter:    newWindowLimiter(15, time.Minute, 4096),
 		toolCallLimiter:    newWindowLimiter(20, time.Minute, 8192),
 		webhookClient:      NewSafeWebhookClient(AllowPrivateHostsConfig(), AllowHTTPConfig(cfg.Production), 15*time.Second),
-		toolCancels:        make(map[int64]map[uint64]context.CancelFunc),
+		activeToolExecs:    make(map[int64]activeToolExecution),
 	}
 	s.streamCtx, s.streamCancel = context.WithCancel(context.Background())
 	s.broker = newEventBroker(maxEventSubscribers, maxEventSubscribersPerGroup)
-	s.sched = newTurnScheduler(st, s.turnTimeoutMs, s.log, s.clock, s.cancelGroupTools)
+	s.sched = newTurnScheduler(st, s.turnTimeoutMs, s.log, s.clock, nil)
 	s.agentRunner = agent.NewRunner(st, agent.Config{
 		MaxConcurrency: cfg.AgentMaxConcurrency,
 		TurnTimeoutMs:  cfg.TurnTimeoutSec * 1000,
@@ -172,6 +182,7 @@ func New(cfg Config, st *store.Store) *Server {
 		Logger:         s.log,
 	})
 	st.SetChangeHook(s.onGroupChange)
+	st.SetToolCancelHook(s.cancelToolCallsByIDs)
 	if len(s.trustedProxies) == 0 {
 		s.trustedProxies = parseCIDRs(DefaultTrustedProxies)
 	}
@@ -186,6 +197,7 @@ func (s *Server) Handler() http.Handler {
 // Close stops live event streams and releases their subscriptions. Call it
 // before http.Server.Shutdown so graceful shutdown is not held open.
 func (s *Server) Close() {
+	s.cancelAllToolExecutions()
 	if s.agentRunner != nil {
 		s.agentRunner.Close()
 	}
@@ -796,8 +808,8 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 	fmt.Fprintf(&b, "|%d|%d|%d|%d|", d.Group.MockDelaySec, d.Group.TurnStartedAt,
 		d.Group.SkipStreak, d.Group.UpdatedAt)
 	for _, m := range d.Members {
-		fmt.Fprintf(&b, "%s:%s:%s:%s:%t:%t:%s|", m.BotID, m.Name, m.RoleTitle,
-			m.AccentColor, m.IsMock, m.Online, m.AgentToken)
+		fmt.Fprintf(&b, "%s:%s:%s:%s:%t:%t:%t:%s|", m.BotID, m.Name, m.RoleTitle,
+			m.AccentColor, m.IsMock, m.IsManaged, m.Online, m.AgentToken)
 	}
 	fmt.Fprintf(&b, "%t|%d|", d.HasMore, len(d.Messages))
 	if n := len(d.Messages); n > 0 {
@@ -848,41 +860,68 @@ func (s *Server) groupAction(w http.ResponseWriter, r *http.Request, fn func(ctx
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) registerToolCancel(groupID int64, cancel context.CancelFunc) uint64 {
+func (s *Server) registerToolExecution(groupID int64, botID string, turnSeq, turnEpoch, toolCallID int64, cancel context.CancelFunc) {
 	s.toolCancelsMu.Lock()
 	defer s.toolCancelsMu.Unlock()
-	s.toolCancelSeq++
-	seq := s.toolCancelSeq
-	if s.toolCancels[groupID] == nil {
-		s.toolCancels[groupID] = make(map[uint64]context.CancelFunc)
+	s.activeToolExecs[toolCallID] = activeToolExecution{
+		groupID:    groupID,
+		botID:      botID,
+		turnSeq:    turnSeq,
+		turnEpoch:  turnEpoch,
+		toolCallID: toolCallID,
+		cancel:     cancel,
 	}
-	s.toolCancels[groupID][seq] = cancel
-	return seq
 }
 
-func (s *Server) unregisterToolCancel(groupID int64, seq uint64) {
+func (s *Server) unregisterToolExecution(toolCallID int64) {
 	s.toolCancelsMu.Lock()
 	defer s.toolCancelsMu.Unlock()
-	if m, ok := s.toolCancels[groupID]; ok {
-		delete(m, seq)
-		if len(m) == 0 {
-			delete(s.toolCancels, groupID)
+	delete(s.activeToolExecs, toolCallID)
+}
+
+func (s *Server) activeToolExecutionCount() int {
+	s.toolCancelsMu.Lock()
+	defer s.toolCancelsMu.Unlock()
+	return len(s.activeToolExecs)
+}
+
+// cancelToolCallsByIDs cancels only the active in-memory execution contexts
+// whose database reservations were just committed as cancelled.
+func (s *Server) cancelToolCallsByIDs(callIDs []int64) {
+	if len(callIDs) == 0 {
+		return
+	}
+	s.toolCancelsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(callIDs))
+	for _, id := range callIDs {
+		if exec, ok := s.activeToolExecs[id]; ok {
+			delete(s.activeToolExecs, id)
+			if exec.cancel != nil {
+				cancels = append(cancels, exec.cancel)
+			}
 		}
 	}
-}
-
-func (s *Server) cancelGroupTools(groupID int64) {
-	s.toolCancelsMu.Lock()
-	cancels := s.toolCancels[groupID]
-	delete(s.toolCancels, groupID)
 	s.toolCancelsMu.Unlock()
 
 	for _, cancel := range cancels {
-		if cancel != nil {
-			cancel()
+		cancel()
+	}
+}
+
+func (s *Server) cancelAllToolExecutions() {
+	s.toolCancelsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.activeToolExecs))
+	for id, exec := range s.activeToolExecs {
+		delete(s.activeToolExecs, id)
+		if exec.cancel != nil {
+			cancels = append(cancels, exec.cancel)
 		}
 	}
-	_ = s.store.CancelPendingToolCalls(context.Background(), groupID, s.nowMs())
+	s.toolCancelsMu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // cancelGroupAgentRuns aborts the in-flight provider request of a group after
@@ -906,16 +945,10 @@ func (s *Server) toolCallRateOK(w http.ResponseWriter, r *http.Request, token st
 }
 
 func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
-	if id, ok := s.groupID(r); ok {
-		s.cancelGroupTools(id)
-	}
 	s.groupAction(w, r, s.store.SkipCurrentTurn, s.cancelGroupAgentRuns)
 }
 
 func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
-	if id, ok := s.groupID(r); ok {
-		s.cancelGroupTools(id)
-	}
 	s.groupAction(w, r, s.store.PauseGroup, s.cancelGroupAgentRuns)
 }
 
@@ -924,9 +957,6 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
-	if id, ok := s.groupID(r); ok {
-		s.cancelGroupTools(id)
-	}
 	s.groupAction(w, r, s.store.StopGroup, s.cancelGroupAgentRuns)
 }
 
@@ -1070,7 +1100,6 @@ func (s *Server) StartTurnSweeper(ctx context.Context) {
 				for _, id := range ids {
 					due, err := s.store.NextDue(ctx, id, now, s.turnTimeoutMs())
 					if err == nil && due.Kind != "" && due.DueAt <= now {
-						s.cancelGroupTools(id)
 						s.cancelGroupAgentRuns(id)
 					}
 				}

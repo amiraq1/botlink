@@ -395,6 +395,11 @@ func (s *Store) SendLeaderMessage(ctx context.Context, groupID int64, rawText st
 			return err
 		}
 		if g.TurnMode == "leader_round" {
+			if g.Status == "running" && g.CurrentTurnBotID != nil {
+				if err := cancelPendingToolCallsForTurnTx(ctx, conn, groupID, *g.CurrentTurnBotID, g.TurnSeq, g.TurnEpoch, nowMs); err != nil {
+					return err
+				}
+			}
 			ms, err := s.loadMembersLive(ctx, conn, groupID, nowMs)
 			if err != nil {
 				return err
@@ -458,6 +463,9 @@ func (s *Store) SkipCurrentTurn(ctx context.Context, groupID int64, nowMs int64)
 			"cancelled because the turn was skipped", nowMs); err != nil {
 			return err
 		}
+		if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+			return err
+		}
 		ms, err := s.loadMembersLive(ctx, conn, groupID, nowMs)
 		if err != nil {
 			return err
@@ -477,6 +485,9 @@ func (s *Store) PauseGroup(ctx context.Context, groupID int64, nowMs int64) erro
 		case "running", "waiting_for_leader":
 			if err := cancelAgentRunsTx(ctx, conn, groupID, "cancelled",
 				"cancelled because the group was paused", nowMs); err != nil {
+				return err
+			}
+			if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
 				return err
 			}
 			g.Status = "paused"
@@ -510,6 +521,9 @@ func (s *Store) ResumeGroup(ctx context.Context, groupID int64, nowMs int64) err
 		case "auto_round_robin":
 			current := g.CurrentTurnBotID
 			if !hasMember(ms, current) {
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
 				current = nextAutoSpeaker(ms, g.CurrentTurnBotID, nowMs)
 				g.TurnEpoch++ // resuming into a different speaker is a new assignment
 			}
@@ -522,6 +536,9 @@ func (s *Store) ResumeGroup(ctx context.Context, groupID int64, nowMs int64) err
 				g.Status = "running"
 				g.TurnStartedAt = nowMs
 			} else {
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
 				next, rest := popQueue(g.TurnQueue, ms)
 				if next != nil {
 					g.Status = "running"
@@ -552,6 +569,9 @@ func (s *Store) StopGroup(ctx context.Context, groupID int64, nowMs int64) error
 			"cancelled because the group was stopped", nowMs); err != nil {
 			return err
 		}
+		if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+			return err
+		}
 		g.Status = "stopped"
 		g.CurrentTurnBotID = nil
 		g.TurnQueue = []string{}
@@ -580,6 +600,9 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 		case "leader_round":
 			// The current speaker (if any) finishes, then the group waits for the leader.
 			if g.Status == "running" && !hasMember(ms, g.CurrentTurnBotID) {
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
 				g.Status = "waiting_for_leader"
 			}
 			g.TurnMode = mode
@@ -589,6 +612,9 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 			case "running":
 				current := g.CurrentTurnBotID
 				if !hasMember(ms, current) {
+					if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+						return err
+					}
 					current = nextAutoSpeaker(ms, nil, nowMs)
 					g.TurnEpoch++
 				}
@@ -596,6 +622,9 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 				g.CurrentTurnBotID = current
 				g.TurnQueue = []string{}
 			case "waiting_for_leader":
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
 				g.TurnMode = mode
 				g.Status = "running"
 				g.CurrentTurnBotID = nextAutoSpeaker(ms, nil, nowMs)
@@ -624,6 +653,9 @@ func (s *Store) SetMaxTurns(ctx context.Context, groupID int64, maxTurns int64, 
 		}
 		g.MaxTurns = maxTurns
 		if g.TurnSeq > maxTurns {
+			if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+				return err
+			}
 			g.Status = "completed"
 			g.CurrentTurnBotID = nil
 			g.TurnQueue = []string{}
@@ -735,6 +767,9 @@ func (s *Store) removeMemberTx(ctx context.Context, conn *sql.Conn, groupID int6
 	if queue == nil {
 		queue = []string{}
 	}
+	if err := cancelPendingToolCallsForBotTx(ctx, conn, groupID, botID, nowMs); err != nil {
+		return err
+	}
 	heldTurn := g.CurrentTurnBotID != nil && *g.CurrentTurnBotID == botID
 	if !heldTurn {
 		g.TurnQueue = queue
@@ -785,6 +820,16 @@ func (s *Store) RotateToken(ctx context.Context, groupID int64, botID string, no
 		}
 		if g.Status == "completed" || g.Status == "stopped" {
 			return wrapErr(ErrValidation, "Cannot rotate token on a "+g.Status+" group")
+		}
+		var managedCount int
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM managed_agents WHERE group_id = ? AND bot_id = ?",
+			groupID, botID,
+		).Scan(&managedCount); err != nil {
+			return err
+		}
+		if managedCount > 0 {
+			return wrapErr(ErrValidation, "Cannot rotate token for a managed agent")
 		}
 		res, err := conn.ExecContext(ctx,
 			"UPDATE bot_members SET token_hash = ?, token_enc = ? WHERE group_id = ? AND bot_id = ?",
@@ -915,6 +960,9 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 		}
 		g.SkipStreak = 0
 		advanceAfterReply(g, ms, nowMs)
+		if err := cancelPendingToolCallsTx(ctx, conn, m.GroupID, nowMs); err != nil {
+			return err
+		}
 		if err := s.saveGroup(ctx, conn, g); err != nil {
 			return err
 		}
