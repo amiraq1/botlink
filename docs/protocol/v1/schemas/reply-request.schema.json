@@ -16,6 +16,20 @@
       "type": "string",
       "minLength": 1,
       "description": "Reply text. Server strips URLs and invisible/bidi controls and truncates cleanly to 3000 runes; empty sanitized content returns accepted:false."
+    },
+    "tokens": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageTokens" },
+        { "type": "null" }
+      ],
+      "description": "Optional token usage metadata for this reply."
+    },
+    "cost": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageCost" },
+        { "type": "null" }
+      ],
+      "description": "Optional monetary cost metadata for this reply."
     }
   }
 }

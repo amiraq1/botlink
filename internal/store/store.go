@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,6 +44,7 @@ const (
 	MaxSkillNameRunes          = 80
 	MaxSkillContentRunes       = 2000
 	MaxSummaryRunes            = 2000
+	MaxLatencySamples          = 64
 )
 
 var (
@@ -148,19 +150,114 @@ type Member struct {
 	// IsManaged marks a member managed via managed_agents (enabled or disabled).
 	// ManagedEnabled tracks whether that managed agent is enabled so disabled
 	// managed agents do not count as automatically online for turn routing.
-	IsManaged           bool   `json:"isManaged"`
-	ManagedEnabled      bool   `json:"-"`
-	AgentToken          string `json:"agentToken"`
-	TokenHash           string `json:"-"`
-	TokenEnc            string `json:"-"`
-	LastSeenAt          int64  `json:"lastSeenAt"`
-	Online              bool   `json:"online"`
-	ConsecutiveFailures int64  `json:"consecutiveFailures"`
-	LastLatencyMs       int64  `json:"lastLatencyMs"`
-	AvgLatencyMs        int64  `json:"avgLatencyMs"`
-	ResponseCount       int64  `json:"responseCount"`
-	CooldownUntil       int64  `json:"cooldownUntil"`
-	CooldownReason      string `json:"cooldownReason,omitempty"`
+	IsManaged           bool    `json:"isManaged"`
+	ManagedEnabled      bool    `json:"-"`
+	AgentToken          string  `json:"agentToken"`
+	TokenHash           string  `json:"-"`
+	TokenEnc            string  `json:"-"`
+	LastSeenAt          int64   `json:"lastSeenAt"`
+	Online              bool    `json:"online"`
+	ConsecutiveFailures int64   `json:"consecutiveFailures"`
+	LastLatencyMs       int64   `json:"lastLatencyMs"`
+	AvgLatencyMs        int64   `json:"avgLatencyMs"`
+	P95LatencyMs        int64   `json:"p95LatencyMs"`
+	LatencySamples      []int64 `json:"-"`
+	ResponseCount       int64   `json:"responseCount"`
+	SkipCount           int64   `json:"skipCount"`
+	LastActivityAt      int64   `json:"lastActivityAt"`
+	CooldownUntil       int64   `json:"cooldownUntil"`
+	CooldownReason      string  `json:"cooldownReason,omitempty"`
+}
+
+const (
+	HealthLive     = "live"
+	HealthDegraded = "degraded"
+	HealthDown     = "down"
+)
+
+type UsageTokens struct {
+	PromptTokens     *int64 `json:"promptTokens,omitempty"`
+	CompletionTokens *int64 `json:"completionTokens,omitempty"`
+	TotalTokens      *int64 `json:"totalTokens,omitempty"`
+}
+
+type UsageCost struct {
+	CostMicros    *int64  `json:"costMicros,omitempty"`
+	EstCostMicros *int64  `json:"estCostMicros,omitempty"`
+	Currency      *string `json:"currency,omitempty"`
+	CostBasis     *string `json:"costBasis,omitempty"`
+	CostConfirmed *bool   `json:"costConfirmed,omitempty"`
+}
+
+type ReplyUsageInput struct {
+	Tokens *UsageTokens `json:"tokens,omitempty"`
+	Cost   *UsageCost   `json:"cost,omitempty"`
+}
+
+type UsageSummary struct {
+	HasTokenUsage       bool   `json:"hasTokenUsage"`
+	PromptTokens        int64  `json:"promptTokens"`
+	CompletionTokens    int64  `json:"completionTokens"`
+	TotalTokens         int64  `json:"totalTokens"`
+	HasCostUsage        bool   `json:"hasCostUsage"`
+	CostMicros          int64  `json:"costMicros"`
+	EstCostMicros       int64  `json:"estCostMicros"`
+	ConfirmedCostMicros int64  `json:"confirmedCostMicros"`
+	Currency            string `json:"currency,omitempty"`
+	ReportedTurns       int64  `json:"reportedTurns"`
+}
+
+type MemberHealthView struct {
+	BotID               string        `json:"botId"`
+	Name                string        `json:"name"`
+	RoleTitle           string        `json:"roleTitle"`
+	AccentColor         string        `json:"accentColor"`
+	IsMock              bool          `json:"isMock"`
+	IsManaged           bool          `json:"isManaged"`
+	Online              bool          `json:"online"`
+	HealthStatus        string        `json:"healthStatus"`
+	ResponseCount       int64         `json:"responseCount"`
+	SkipCount           int64         `json:"skipCount"`
+	ConsecutiveFailures int64         `json:"consecutiveFailures"`
+	LastLatencyMs       int64         `json:"lastLatencyMs"`
+	AvgLatencyMs        int64         `json:"avgLatencyMs"`
+	P95LatencyMs        int64         `json:"p95LatencyMs"`
+	LastActivityAt      int64         `json:"lastActivityAt"`
+	CooldownUntil       int64         `json:"cooldownUntil"`
+	CooldownReason      string        `json:"cooldownReason,omitempty"`
+	Usage               *UsageSummary `json:"usage,omitempty"`
+}
+
+type GroupHealthReport struct {
+	GroupID     int64              `json:"groupId"`
+	GroupName   string             `json:"groupName"`
+	GroupStatus string             `json:"groupStatus"`
+	GeneratedAt int64              `json:"generatedAt"`
+	Members     []MemberHealthView `json:"members"`
+	Usage       *UsageSummary      `json:"usage,omitempty"`
+}
+
+type PrometheusBotSnapshot struct {
+	GroupID             int64
+	BotID               string
+	Kind                string // real | mock | managed
+	HealthStatus        string // live | degraded | down
+	Online              bool
+	InCooldown          bool
+	ResponseCount       int64
+	SkipCount           int64
+	ConsecutiveFailures int64
+	LastLatencyMs       int64
+	AvgLatencyMs        int64
+	P95LatencyMs        int64
+	LastActivityAt      int64
+	Usage               UsageSummary
+}
+
+type PrometheusMetricsSnapshot struct {
+	GroupsByStatus map[string]int64
+	TurnsTotal     int64
+	Bots           []PrometheusBotSnapshot
 }
 
 type Message struct {
@@ -220,6 +317,7 @@ type GroupDetail struct {
 	HasMore   bool                `json:"hasMore"`
 	Skills    []GroupSkill        `json:"skills"`
 	Summaries []GroupSummaryEntry `json:"summaries"`
+	Usage     *UsageSummary       `json:"usage,omitempty"`
 }
 
 // RoomState is the public agent-room view. It NEVER contains agent tokens.
@@ -322,7 +420,7 @@ func (s *Store) key() []byte {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 14
+const CurrentSchemaVersion = 15
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1232,6 +1330,41 @@ CREATE INDEX IF NOT EXISTS idx_group_summaries_group ON group_summaries(group_id
 				return err
 			},
 		},
+		{
+			version: 15,
+			name:    "015_health_samples_and_usage_metrics",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				cols := [][2]string{
+					{"skip_count", "INTEGER NOT NULL DEFAULT 0"},
+					{"last_activity_at", "INTEGER NOT NULL DEFAULT 0"},
+					{"latency_samples", "TEXT NOT NULL DEFAULT '[]'"},
+				}
+				for _, c := range cols {
+					if _, err := ensureConnColumn(ctx, conn, "bot_members", c[0], c[1]); err != nil {
+						return err
+					}
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS room_usage_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  bot_id TEXT NOT NULL,
+  turn_seq INTEGER NOT NULL,
+  prompt_tokens INTEGER,
+  completion_tokens INTEGER,
+  total_tokens INTEGER,
+  cost_micros INTEGER,
+  est_cost_micros INTEGER,
+  currency TEXT NOT NULL DEFAULT '',
+  cost_basis TEXT NOT NULL DEFAULT '',
+  cost_confirmed INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_room_usage_group_bot ON room_usage_records(group_id, bot_id);
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1302,6 +1435,15 @@ CREATE INDEX IF NOT EXISTS idx_group_summaries_group ON group_summaries(group_id
 		return err
 	}
 	if err := s.ensureColumn(ctx, "groups", "shared_context", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "skip_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "last_activity_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "latency_samples", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return err
 	}
 
@@ -1860,6 +2002,7 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock,
 		        b.token_hash, b.token_enc, b.last_seen_at,
 		        b.consecutive_failures, b.last_latency_ms, b.avg_latency_ms, b.response_count,
+		        b.skip_count, b.last_activity_at, b.latency_samples,
 		        b.cooldown_until, b.cooldown_reason,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
 		        COALESCE(ma.enabled, 0)
@@ -1876,15 +2019,19 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 		var isMock int
 		var isManaged int
 		var managedEnabled int
+		var latencySamplesRaw string
 		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
 			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt,
 			&m.ConsecutiveFailures, &m.LastLatencyMs, &m.AvgLatencyMs, &m.ResponseCount,
+			&m.SkipCount, &m.LastActivityAt, &latencySamplesRaw,
 			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
 		m.IsManaged = isManaged != 0
 		m.ManagedEnabled = managedEnabled != 0
+		m.LatencySamples = parseLatencySamples(latencySamplesRaw)
+		m.P95LatencyMs = computeP95Ms(m.LatencySamples)
 		if m.TokenEnc != "" && len(key) >= 32 {
 			if dec, err := DecryptToken(key, m.TokenEnc, MemberAAD(m.GroupID, m.BotID)); err == nil {
 				m.AgentToken = dec
@@ -1908,6 +2055,7 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 	rows, err := q.QueryContext(ctx,
 		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock, b.last_seen_at,
 		        b.consecutive_failures, b.last_latency_ms, b.avg_latency_ms, b.response_count,
+		        b.skip_count, b.last_activity_at, b.latency_samples,
 		        b.cooldown_until, b.cooldown_reason,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
 		        COALESCE(ma.enabled, 0)
@@ -1924,15 +2072,19 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 		var isMock int
 		var isManaged int
 		var managedEnabled int
+		var latencySamplesRaw string
 		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
 			&isMock, &m.LastSeenAt,
 			&m.ConsecutiveFailures, &m.LastLatencyMs, &m.AvgLatencyMs, &m.ResponseCount,
+			&m.SkipCount, &m.LastActivityAt, &latencySamplesRaw,
 			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
 		m.IsManaged = isManaged != 0
 		m.ManagedEnabled = managedEnabled != 0
+		m.LatencySamples = parseLatencySamples(latencySamplesRaw)
+		m.P95LatencyMs = computeP95Ms(m.LatencySamples)
 		ms = append(ms, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -1943,6 +2095,77 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 		ms = []Member{}
 	}
 	return ms, nil
+}
+
+func parseLatencySamples(raw string) []int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var samples []int64
+	if err := json.Unmarshal([]byte(raw), &samples); err != nil {
+		return nil
+	}
+	out := make([]int64, 0, len(samples))
+	for _, s := range samples {
+		if s >= 0 {
+			out = append(out, s)
+		}
+	}
+	if len(out) > MaxLatencySamples {
+		out = out[len(out)-MaxLatencySamples:]
+	}
+	return out
+}
+
+func appendLatencySample(existing []int64, sample int64) []int64 {
+	if sample < 0 {
+		sample = 0
+	}
+	n := len(existing)
+	if n >= MaxLatencySamples {
+		out := make([]int64, MaxLatencySamples)
+		copy(out, existing[n-MaxLatencySamples+1:])
+		out[MaxLatencySamples-1] = sample
+		return out
+	}
+	out := make([]int64, n+1)
+	copy(out, existing)
+	out[n] = sample
+	return out
+}
+
+// computeP95Ms calculates the nearest-rank 95th percentile of bounded latency samples.
+func computeP95Ms(samples []int64) int64 {
+	n := len(samples)
+	if n == 0 {
+		return 0
+	}
+	sorted := make([]int64, n)
+	copy(sorted, samples)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	rank := int(math.Ceil(0.95*float64(n))) - 1
+	if rank < 0 {
+		rank = 0
+	}
+	if rank >= n {
+		rank = n - 1
+	}
+	return sorted[rank]
+}
+
+// deriveMemberHealthStatus maps live presence, failure counters, and cooldown to live/degraded/down.
+func deriveMemberHealthStatus(m Member, nowMs int64) string {
+	if m.CooldownUntil > nowMs {
+		return HealthDown
+	}
+	if m.ConsecutiveFailures > 0 {
+		return HealthDegraded
+	}
+	if !m.Online {
+		return HealthDown
+	}
+	return HealthLive
 }
 
 // markPresenceOnline folds in-memory presence into already-loaded members in

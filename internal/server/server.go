@@ -53,6 +53,9 @@ type Config struct {
 	// ProviderBaseURL overrides the provider origin for local integration
 	// tests with a fake provider. Ignored in production.
 	ProviderBaseURL string
+	// MetricsToken optionally authorizes GET /metrics via Bearer or X-Metrics-Token
+	// in addition to the standard admin session cookie.
+	MetricsToken string
 	// Production indicates the server is running in production mode (enforcing secure cookies).
 	Production bool
 	// CookieSecure explicitly forces the Secure attribute on cookies.
@@ -79,6 +82,7 @@ type Server struct {
 	log           *log.Logger
 	adminPassword string
 	sessionSecret []byte
+	metricsToken  string
 	clock         func() int64
 
 	clientIPHeader     string
@@ -154,6 +158,7 @@ func New(cfg Config, st *store.Store) *Server {
 		log:                logger,
 		adminPassword:      cfg.AdminPassword,
 		sessionSecret:      cfg.SessionSecret,
+		metricsToken:       strings.TrimSpace(cfg.MetricsToken),
 		clock:              clock,
 		clientIPHeader:     cfg.ClientIPHeader,
 		trustedProxyHeader: cfg.TrustedProxyHeader,
@@ -220,6 +225,7 @@ func (s *Server) onGroupChange(groupID int64) {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("/healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 
 	// Auth (public).
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
@@ -236,6 +242,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/groups", s.requireAdmin(s.handleListGroups))
 	s.mux.HandleFunc("POST /api/admin/groups", s.requireAdmin(s.handleCreateGroup))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}", s.requireAdmin(s.handleGetGroup))
+	s.mux.HandleFunc("GET /api/admin/groups/{id}/health", s.requireAdmin(s.handleGetGroupHealth))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events", s.requireAdmin(s.handleGroupEvents))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/leader-message", s.requireAdmin(s.handleLeaderMessage))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/skip", s.requireAdmin(s.handleSkip))
@@ -775,22 +782,37 @@ func (s *Server) handleRoomReply(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Parse request body capped at 64KB
 	var body struct {
-		ExpectedTurnSeq int64  `json:"expectedTurnSeq"`
-		Content         string `json:"content"`
+		ExpectedTurnSeq int64              `json:"expectedTurnSeq"`
+		Content         string             `json:"content"`
+		Tokens          *store.UsageTokens `json:"tokens"`
+		Cost            *store.UsageCost   `json:"cost"`
 	}
 	if !decodeRoomJSON(w, r, &body) {
 		return
 	}
 
-	// 5. Submit reply and update presence
-	accepted, err := s.store.SubmitBotReply(r.Context(), token, body.ExpectedTurnSeq, body.Content, s.nowMs())
+	// 5. Submit reply, optional usage, and update presence
+	accepted, recordedTokens, recordedCost, err := s.store.SubmitBotReplyWithUsage(
+		r.Context(), token, body.ExpectedTurnSeq, body.Content,
+		store.ReplyUsageInput{Tokens: body.Tokens, Cost: body.Cost},
+		s.nowMs(),
+	)
 	if err != nil {
 		s.handleStoreErr(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-cache")
 	// Stale/duplicate submits return {accepted:false} with HTTP 200, never an error.
-	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
+	resp := map[string]any{"accepted": accepted}
+	if accepted {
+		if recordedTokens != nil {
+			resp["tokens"] = recordedTokens
+		}
+		if recordedCost != nil {
+			resp["cost"] = recordedCost
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------
@@ -868,9 +890,15 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 	fmt.Fprintf(&b, "|%d|%d|%d|%d|", d.Group.MockDelaySec, d.Group.TurnStartedAt,
 		d.Group.SkipStreak, d.Group.UpdatedAt)
 	for _, m := range d.Members {
-		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%d:%d:%d:%s:%s|", m.BotID, m.Name, m.RoleTitle,
+		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%d:%d:%d:%d:%d:%d:%s:%s|", m.BotID, m.Name, m.RoleTitle,
 			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online,
-			m.ConsecutiveFailures, m.AvgLatencyMs, m.CooldownUntil, m.CooldownReason, m.AgentToken)
+			m.ConsecutiveFailures, m.SkipCount, m.AvgLatencyMs, m.P95LatencyMs, m.LastActivityAt,
+			m.CooldownUntil, m.CooldownReason, m.AgentToken)
+	}
+	if d.Usage != nil {
+		fmt.Fprintf(&b, "|u:%t:%d:%d:%d:%t:%d:%d:%s|",
+			d.Usage.HasTokenUsage, d.Usage.PromptTokens, d.Usage.CompletionTokens, d.Usage.TotalTokens,
+			d.Usage.HasCostUsage, d.Usage.CostMicros, d.Usage.ReportedTurns, d.Usage.Currency)
 	}
 	fmt.Fprintf(&b, "%t|%d|%d|%d|", d.HasMore, len(d.Messages), len(d.Skills), len(d.Summaries))
 	for _, sk := range d.Skills {
@@ -1205,6 +1233,125 @@ func (s *Server) handleApproveRoundSummary(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusCreated, entry)
+}
+
+func (s *Server) handleGetGroupHealth(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	report, err := s.store.GetGroupHealth(r.Context(), id, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) metricsAuthorized(r *http.Request) bool {
+	if s.metricsToken != "" {
+		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && bearer != "" {
+			if constantTimeEqual(bearer, s.metricsToken) {
+				return true
+			}
+		}
+		if hdr := r.Header.Get("X-Metrics-Token"); hdr != "" {
+			if constantTimeEqual(hdr, s.metricsToken) {
+				return true
+			}
+		}
+	}
+	return s.isAuthenticated(r)
+}
+
+func escapePromLabel(v string) string {
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = strings.ReplaceAll(v, "\n", `\n`)
+	v = strings.ReplaceAll(v, `"`, `\"`)
+	return v
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if !s.metricsAuthorized(r) {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	snap, err := s.store.CollectPrometheusMetrics(r.Context(), s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	var b strings.Builder
+	b.WriteString("# HELP botlink_groups_total Number of groups by status.\n")
+	b.WriteString("# TYPE botlink_groups_total gauge\n")
+	for _, st := range []string{"running", "waiting_for_leader", "paused", "completed", "stopped"} {
+		fmt.Fprintf(&b, "botlink_groups_total{status=\"%s\"} %d\n", st, snap.GroupsByStatus[st])
+	}
+	b.WriteString("# HELP botlink_turns_total Cumulative turn sequence counter across all groups.\n")
+	b.WriteString("# TYPE botlink_turns_total counter\n")
+	fmt.Fprintf(&b, "botlink_turns_total %d\n", snap.TurnsTotal)
+
+	b.WriteString("# HELP botlink_bot_online Whether a bot member is currently considered online (1=online, 0=offline).\n")
+	b.WriteString("# TYPE botlink_bot_online gauge\n")
+	b.WriteString("# HELP botlink_bot_cooldown Whether a bot member is currently in automatic cooldown (1=cooldown, 0=active).\n")
+	b.WriteString("# TYPE botlink_bot_cooldown gauge\n")
+	b.WriteString("# HELP botlink_bot_health Derived health state per bot (1=current state, 0=otherwise).\n")
+	b.WriteString("# TYPE botlink_bot_health gauge\n")
+	b.WriteString("# HELP botlink_bot_responses_total Completed turns answered by each bot.\n")
+	b.WriteString("# TYPE botlink_bot_responses_total counter\n")
+	b.WriteString("# HELP botlink_bot_skips_total Skipped or timed-out turns recorded for each bot.\n")
+	b.WriteString("# TYPE botlink_bot_skips_total counter\n")
+	b.WriteString("# HELP botlink_bot_consecutive_failures Current consecutive failure streak for each bot.\n")
+	b.WriteString("# TYPE botlink_bot_consecutive_failures gauge\n")
+	b.WriteString("# HELP botlink_bot_latency_last_ms Most recent reply latency in milliseconds per bot.\n")
+	b.WriteString("# TYPE botlink_bot_latency_last_ms gauge\n")
+	b.WriteString("# HELP botlink_bot_latency_avg_ms Mean reply latency in milliseconds per bot.\n")
+	b.WriteString("# TYPE botlink_bot_latency_avg_ms gauge\n")
+	b.WriteString("# HELP botlink_bot_latency_p95_ms 95th-percentile reply latency in milliseconds per bot (up to 64 recent samples).\n")
+	b.WriteString("# TYPE botlink_bot_latency_p95_ms gauge\n")
+	b.WriteString("# HELP botlink_bot_tokens_total Reported total tokens consumed per bot.\n")
+	b.WriteString("# TYPE botlink_bot_tokens_total counter\n")
+	b.WriteString("# HELP botlink_bot_cost_micros_total Reported total cost in currency micros per bot.\n")
+	b.WriteString("# TYPE botlink_bot_cost_micros_total counter\n")
+
+	for _, bot := range snap.Bots {
+		gid := strconv.FormatInt(bot.GroupID, 10)
+		bid := escapePromLabel(bot.BotID)
+		kind := escapePromLabel(bot.Kind)
+		labels := fmt.Sprintf("group_id=\"%s\",bot_id=\"%s\",kind=\"%s\"", gid, bid, kind)
+		onlineVal := 0
+		if bot.Online {
+			onlineVal = 1
+		}
+		cooldownVal := 0
+		if bot.InCooldown {
+			cooldownVal = 1
+		}
+		fmt.Fprintf(&b, "botlink_bot_online{%s} %d\n", labels, onlineVal)
+		fmt.Fprintf(&b, "botlink_bot_cooldown{%s} %d\n", labels, cooldownVal)
+		for _, hs := range []string{store.HealthLive, store.HealthDegraded, store.HealthDown} {
+			hv := 0
+			if bot.HealthStatus == hs {
+				hv = 1
+			}
+			fmt.Fprintf(&b, "botlink_bot_health{%s,status=\"%s\"} %d\n", labels, hs, hv)
+		}
+		fmt.Fprintf(&b, "botlink_bot_responses_total{%s} %d\n", labels, bot.ResponseCount)
+		fmt.Fprintf(&b, "botlink_bot_skips_total{%s} %d\n", labels, bot.SkipCount)
+		fmt.Fprintf(&b, "botlink_bot_consecutive_failures{%s} %d\n", labels, bot.ConsecutiveFailures)
+		fmt.Fprintf(&b, "botlink_bot_latency_last_ms{%s} %d\n", labels, bot.LastLatencyMs)
+		fmt.Fprintf(&b, "botlink_bot_latency_avg_ms{%s} %d\n", labels, bot.AvgLatencyMs)
+		fmt.Fprintf(&b, "botlink_bot_latency_p95_ms{%s} %d\n", labels, bot.P95LatencyMs)
+		fmt.Fprintf(&b, "botlink_bot_tokens_total{%s} %d\n", labels, bot.Usage.TotalTokens)
+		fmt.Fprintf(&b, "botlink_bot_cost_micros_total{%s} %d\n", labels, bot.Usage.CostMicros)
+	}
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(b.String()))
 }
 
 // ---------------------------------------------------------------------------

@@ -120,3 +120,27 @@ test("mergeDetail preserves fresh sharedContext, skills, and summaries alongside
   assert.equal(merged?.skills?.length, 1);
   assert.equal(merged?.summaries?.[0].summarySeq, 1);
 });
+
+test("mergeDetail preserves optional usage summary from fresh detail without inventing defaults", () => {
+  const cached = detail([message(1)], 1);
+  assert.equal(mergeDetail(null, cached)?.usage, undefined);
+
+  const fresh: GroupDetail = {
+    ...detail([message(1), message(2)], 5),
+    usage: {
+      hasTokenUsage: true,
+      promptTokens: 40,
+      completionTokens: 10,
+      totalTokens: 50,
+      hasCostUsage: true,
+      costMicros: 300,
+      estCostMicros: 300,
+      confirmedCostMicros: 0,
+      currency: "USD",
+      reportedTurns: 1,
+    },
+  };
+  const merged = mergeDetail(cached, fresh);
+  assert.equal(merged?.usage?.totalTokens, 50);
+  assert.equal(merged?.usage?.costMicros, 300);
+});

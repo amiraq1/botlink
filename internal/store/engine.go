@@ -190,12 +190,12 @@ func nextAutoSpeaker(ms []Member, after *string, nowMs int64) *string {
 }
 
 func recordMemberSuccessTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnStartedAt, nowMs int64) error {
-	var name string
+	var name, samplesRaw string
 	var avgMs, count, cooldownUntil int64
 	err := conn.QueryRowContext(ctx,
-		`SELECT name, avg_latency_ms, response_count, cooldown_until
+		`SELECT name, avg_latency_ms, response_count, latency_samples, cooldown_until
 		 FROM bot_members WHERE group_id = ? AND bot_id = ?`,
-		groupID, botID).Scan(&name, &avgMs, &count, &cooldownUntil)
+		groupID, botID).Scan(&name, &avgMs, &count, &samplesRaw, &cooldownUntil)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil
@@ -208,16 +208,20 @@ func recordMemberSuccessTx(ctx context.Context, conn *sql.Conn, groupID int64, b
 	}
 	newCount := count + 1
 	newAvg := ((avgMs * count) + latency) / newCount
+	samples := appendLatencySample(parseLatencySamples(samplesRaw), latency)
+	samplesJSON, _ := json.Marshal(samples)
 	if _, err := conn.ExecContext(ctx,
 		`UPDATE bot_members
 		 SET consecutive_failures = 0,
 		     last_latency_ms = ?,
 		     avg_latency_ms = ?,
 		     response_count = ?,
+		     latency_samples = ?,
+		     last_activity_at = ?,
 		     cooldown_until = 0,
 		     cooldown_reason = ''
 		 WHERE group_id = ? AND bot_id = ?`,
-		latency, newAvg, newCount, groupID, botID); err != nil {
+		latency, newAvg, newCount, string(samplesJSON), nowMs, groupID, botID); err != nil {
 		return err
 	}
 	if cooldownUntil > nowMs {
@@ -276,9 +280,9 @@ func recordMemberFailureTx(ctx context.Context, conn *sql.Conn, threshold, durat
 	}
 	if _, err := conn.ExecContext(ctx,
 		`UPDATE bot_members
-		 SET consecutive_failures = ?, cooldown_until = ?, cooldown_reason = ?
+		 SET consecutive_failures = ?, skip_count = skip_count + 1, last_activity_at = ?, cooldown_until = ?, cooldown_reason = ?
 		 WHERE group_id = ? AND bot_id = ?`,
-		failures, nextCooldownUntil, nextReason, groupID, botID); err != nil {
+		failures, nowMs, nextCooldownUntil, nextReason, groupID, botID); err != nil {
 		return false, err
 	}
 	if enteredCooldown {
@@ -790,6 +794,10 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 	if err != nil {
 		return nil, err
 	}
+	groupUsage, _, err := loadGroupUsageSummaries(ctx, s.ro, id)
+	if err != nil {
+		return nil, err
+	}
 	s.markPresenceOnline(id, ms, nowMs)
 	members := make([]Member, len(ms))
 	for i, m := range ms {
@@ -799,6 +807,7 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 		Group: *g, Members: members, Messages: msgs,
 		HasMore: len(msgs) >= int(limit),
 		Skills:  skills, Summaries: summaries,
+		Usage: groupUsage,
 	}, nil
 }
 
@@ -1731,12 +1740,331 @@ func (s *Store) ApproveRoundSummary(ctx context.Context, groupID int64, rawConte
 	return entry, nil
 }
 
+// ValidateReplyUsage normalizes and validates optional tokens and cost usage
+// submitted by a bot on /api/room/{token}/reply.
+func ValidateReplyUsage(in ReplyUsageInput) (*UsageTokens, *UsageCost, error) {
+	var tokens *UsageTokens
+	if in.Tokens != nil {
+		t := *in.Tokens
+		for _, v := range []*int64{t.PromptTokens, t.CompletionTokens, t.TotalTokens} {
+			if v != nil && *v < 0 {
+				return nil, nil, wrapErr(ErrValidation, "token usage values cannot be negative")
+			}
+		}
+		if t.TotalTokens == nil && t.PromptTokens != nil && t.CompletionTokens != nil {
+			sum := *t.PromptTokens + *t.CompletionTokens
+			t.TotalTokens = &sum
+		}
+		if t.PromptTokens != nil || t.CompletionTokens != nil || t.TotalTokens != nil {
+			tokens = &t
+		}
+	}
+	var cost *UsageCost
+	if in.Cost != nil {
+		c := *in.Cost
+		for _, v := range []*int64{c.CostMicros, c.EstCostMicros} {
+			if v != nil && *v < 0 {
+				return nil, nil, wrapErr(ErrValidation, "cost usage values cannot be negative")
+			}
+		}
+		if c.Currency != nil {
+			cur := strings.TrimSpace(Sanitize(*c.Currency))
+			if cur == "" || len(cur) > 16 {
+				return nil, nil, wrapErr(ErrValidation, "cost currency must be 1..16 characters")
+			}
+			c.Currency = &cur
+		}
+		if c.CostBasis != nil {
+			basis := strings.TrimSpace(*c.CostBasis)
+			switch basis {
+			case "none", "estimate", "usage":
+				c.CostBasis = &basis
+			default:
+				return nil, nil, wrapErr(ErrValidation, "costBasis must be none, estimate, or usage")
+			}
+		}
+		if c.CostMicros != nil || c.EstCostMicros != nil || c.Currency != nil || c.CostBasis != nil || c.CostConfirmed != nil {
+			cost = &c
+		}
+	}
+	return tokens, cost, nil
+}
+
+func recordRoomUsageTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnSeq int64, tokens *UsageTokens, cost *UsageCost, nowMs int64) error {
+	if tokens == nil && cost == nil {
+		return nil
+	}
+	var promptTokens, completionTokens, totalTokens *int64
+	if tokens != nil {
+		promptTokens = tokens.PromptTokens
+		completionTokens = tokens.CompletionTokens
+		totalTokens = tokens.TotalTokens
+	}
+	var costMicros, estCostMicros *int64
+	var currency, costBasis string
+	var costConfirmed int
+	if cost != nil {
+		costMicros = cost.CostMicros
+		estCostMicros = cost.EstCostMicros
+		if cost.Currency != nil {
+			currency = *cost.Currency
+		}
+		if cost.CostBasis != nil {
+			costBasis = *cost.CostBasis
+		}
+		if cost.CostConfirmed != nil && *cost.CostConfirmed {
+			costConfirmed = 1
+		}
+	}
+	_, err := conn.ExecContext(ctx, `
+		INSERT INTO room_usage_records
+		  (group_id, bot_id, turn_seq, prompt_tokens, completion_tokens, total_tokens,
+		   cost_micros, est_cost_micros, currency, cost_basis, cost_confirmed, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		groupID, botID, turnSeq, promptTokens, completionTokens, totalTokens,
+		costMicros, estCostMicros, currency, costBasis, costConfirmed, nowMs)
+	return err
+}
+
+func loadUsageRows(ctx context.Context, q querier, whereClause string, args ...any) (map[int64]*UsageSummary, map[string]*UsageSummary, error) {
+	query := `
+		SELECT group_id, bot_id, prompt_tokens, completion_tokens, total_tokens,
+		       cost_micros, est_cost_micros, currency, cost_confirmed
+		FROM room_usage_records ` + whereClause
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	byGroup := map[int64]*UsageSummary{}
+	byGroupBot := map[string]*UsageSummary{}
+	accumulate := func(dst *UsageSummary, prompt, comp, total, costM, estM sql.NullInt64, currency string, confirmed int) {
+		dst.ReportedTurns++
+		hasTokens := prompt.Valid || comp.Valid || total.Valid
+		if hasTokens {
+			dst.HasTokenUsage = true
+			if prompt.Valid {
+				dst.PromptTokens += prompt.Int64
+			}
+			if comp.Valid {
+				dst.CompletionTokens += comp.Int64
+			}
+			if total.Valid {
+				dst.TotalTokens += total.Int64
+			} else {
+				dst.TotalTokens += prompt.Int64 + comp.Int64
+			}
+		}
+		if costM.Valid || estM.Valid {
+			dst.HasCostUsage = true
+			if costM.Valid {
+				dst.CostMicros += costM.Int64
+				if confirmed != 0 {
+					dst.ConfirmedCostMicros += costM.Int64
+				}
+			} else if estM.Valid {
+				dst.CostMicros += estM.Int64
+			}
+			if estM.Valid {
+				dst.EstCostMicros += estM.Int64
+			} else if costM.Valid && confirmed == 0 {
+				dst.EstCostMicros += costM.Int64
+			}
+			if currency != "" {
+				if dst.Currency == "" {
+					dst.Currency = currency
+				} else if dst.Currency != currency {
+					dst.Currency = "MULTI"
+				}
+			}
+		}
+	}
+	for rows.Next() {
+		var groupID int64
+		var botID, currency string
+		var prompt, comp, total, costM, estM sql.NullInt64
+		var confirmed int
+		if err := rows.Scan(&groupID, &botID, &prompt, &comp, &total, &costM, &estM, &currency, &confirmed); err != nil {
+			return nil, nil, err
+		}
+		gs := byGroup[groupID]
+		if gs == nil {
+			gs = &UsageSummary{}
+			byGroup[groupID] = gs
+		}
+		accumulate(gs, prompt, comp, total, costM, estM, currency, confirmed)
+		key := strconv.FormatInt(groupID, 10) + ":" + botID
+		bs := byGroupBot[key]
+		if bs == nil {
+			bs = &UsageSummary{}
+			byGroupBot[key] = bs
+		}
+		accumulate(bs, prompt, comp, total, costM, estM, currency, confirmed)
+	}
+	return byGroup, byGroupBot, rows.Err()
+}
+
+func loadGroupUsageSummaries(ctx context.Context, q querier, groupID int64) (*UsageSummary, map[string]*UsageSummary, error) {
+	byGroup, byGroupBot, err := loadUsageRows(ctx, q, "WHERE group_id = ?", groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	prefix := strconv.FormatInt(groupID, 10) + ":"
+	byBot := make(map[string]*UsageSummary, len(byGroupBot))
+	for k, v := range byGroupBot {
+		if strings.HasPrefix(k, prefix) {
+			byBot[strings.TrimPrefix(k, prefix)] = v
+		}
+	}
+	return byGroup[groupID], byBot, nil
+}
+
+// GetGroupHealth returns per-member health telemetry and aggregated token/cost
+// usage for a group without exposing any agent tokens or conversation content.
+func (s *Store) GetGroupHealth(ctx context.Context, groupID, nowMs int64) (*GroupHealthReport, error) {
+	g, err := loadGroup(ctx, s.ro, groupID)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := loadMembersLite(ctx, s.ro, groupID)
+	if err != nil {
+		return nil, err
+	}
+	s.markPresenceOnline(groupID, ms, nowMs)
+	groupUsage, botUsage, err := loadGroupUsageSummaries(ctx, s.ro, groupID)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]MemberHealthView, len(ms))
+	for i, raw := range ms {
+		m := raw.withOnline(nowMs)
+		views[i] = MemberHealthView{
+			BotID:               m.BotID,
+			Name:                m.Name,
+			RoleTitle:           m.RoleTitle,
+			AccentColor:         m.AccentColor,
+			IsMock:              m.IsMock,
+			IsManaged:           m.IsManaged,
+			Online:              m.Online,
+			HealthStatus:        deriveMemberHealthStatus(m, nowMs),
+			ResponseCount:       m.ResponseCount,
+			SkipCount:           m.SkipCount,
+			ConsecutiveFailures: m.ConsecutiveFailures,
+			LastLatencyMs:       m.LastLatencyMs,
+			AvgLatencyMs:        m.AvgLatencyMs,
+			P95LatencyMs:        m.P95LatencyMs,
+			LastActivityAt:      m.LastActivityAt,
+			CooldownUntil:       m.CooldownUntil,
+			CooldownReason:      m.CooldownReason,
+			Usage:               botUsage[m.BotID],
+		}
+	}
+	return &GroupHealthReport{
+		GroupID:     g.ID,
+		GroupName:   g.Name,
+		GroupStatus: g.Status,
+		GeneratedAt: nowMs,
+		Members:     views,
+		Usage:       groupUsage,
+	}, nil
+}
+
+// CollectPrometheusMetrics gathers aggregate group and per-bot health/usage
+// gauges and counters using non-sensitive identifiers only.
+func (s *Store) CollectPrometheusMetrics(ctx context.Context, nowMs int64) (*PrometheusMetricsSnapshot, error) {
+	snap := &PrometheusMetricsSnapshot{
+		GroupsByStatus: map[string]int64{
+			"running":            0,
+			"waiting_for_leader": 0,
+			"paused":             0,
+			"completed":          0,
+			"stopped":            0,
+		},
+	}
+	rows, err := s.ro.QueryContext(ctx, "SELECT id, status, turn_seq FROM groups ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	var groupIDs []int64
+	for rows.Next() {
+		var gid, turnSeq int64
+		var status string
+		if err := rows.Scan(&gid, &status, &turnSeq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		snap.GroupsByStatus[status]++
+		snap.TurnsTotal += turnSeq
+		groupIDs = append(groupIDs, gid)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	_, byGroupBot, err := loadUsageRows(ctx, s.ro, "")
+	if err != nil {
+		return nil, err
+	}
+
+	for _, gid := range groupIDs {
+		ms, err := loadMembersLite(ctx, s.ro, gid)
+		if err != nil {
+			return nil, err
+		}
+		s.markPresenceOnline(gid, ms, nowMs)
+		for _, raw := range ms {
+			m := raw.withOnline(nowMs)
+			kind := "real"
+			if m.IsMock {
+				kind = "mock"
+			} else if m.IsManaged {
+				kind = "managed"
+			}
+			var usage UsageSummary
+			if u := byGroupBot[strconv.FormatInt(gid, 10)+":"+m.BotID]; u != nil {
+				usage = *u
+			}
+			snap.Bots = append(snap.Bots, PrometheusBotSnapshot{
+				GroupID:             gid,
+				BotID:               m.BotID,
+				Kind:                kind,
+				HealthStatus:        deriveMemberHealthStatus(m, nowMs),
+				Online:              m.Online,
+				InCooldown:          m.CooldownUntil > nowMs,
+				ResponseCount:       m.ResponseCount,
+				SkipCount:           m.SkipCount,
+				ConsecutiveFailures: m.ConsecutiveFailures,
+				LastLatencyMs:       m.LastLatencyMs,
+				AvgLatencyMs:        m.AvgLatencyMs,
+				P95LatencyMs:        m.P95LatencyMs,
+				LastActivityAt:      m.LastActivityAt,
+				Usage:               usage,
+			})
+		}
+	}
+	return snap, nil
+}
+
 // SubmitBotReply is the atomic turnSeq deduplication entry point: stale,
 // duplicate, wrong-turn, non-running or mock submits return accepted=false
 // with HTTP 200 semantics (no error), exactly like Motoko.
 func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSeq int64, rawContent string, nowMs int64) (bool, error) {
+	accepted, _, _, err := s.SubmitBotReplyWithUsage(ctx, token, expectedTurnSeq, rawContent, ReplyUsageInput{}, nowMs)
+	return accepted, err
+}
+
+// SubmitBotReplyWithUsage atomically validates and records a bot reply along
+// with optional token/cost metadata when accepted.
+func (s *Store) SubmitBotReplyWithUsage(ctx context.Context, token string, expectedTurnSeq int64, rawContent string, rawUsage ReplyUsageInput, nowMs int64) (bool, *UsageTokens, *UsageCost, error) {
+	tokens, cost, err := ValidateReplyUsage(rawUsage)
+	if err != nil {
+		return false, nil, nil, err
+	}
 	accepted := false
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		m, err := loadMemberByToken(ctx, conn, token, s.key())
 		if err != nil || m == nil {
 			return err
@@ -1772,6 +2100,9 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 		if err := recordMemberSuccessTx(ctx, conn, m.GroupID, m.BotID, g.TurnStartedAt, nowMs); err != nil {
 			return err
 		}
+		if err := recordRoomUsageTx(ctx, conn, m.GroupID, m.BotID, seq, tokens, cost, nowMs); err != nil {
+			return err
+		}
 		ms, err := s.loadMembersLive(ctx, conn, m.GroupID, nowMs)
 		if err != nil {
 			return err
@@ -1785,5 +2116,8 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 		accepted = true
 		return nil
 	})
-	return accepted, err
+	if err != nil || !accepted {
+		return false, nil, nil, err
+	}
+	return true, tokens, cost, nil
 }

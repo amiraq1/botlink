@@ -1,6 +1,7 @@
 import {
   type CreateGroupInput,
   type GroupDetail,
+  type GroupHealthReport,
   type GroupId,
   type GroupSkill,
   type GroupSummary,
@@ -19,6 +20,7 @@ import {
   deleteTool as apiDeleteTool,
   enableTool as apiEnableTool,
   getGroupDetail as apiGetGroupDetail,
+  getGroupHealth as apiGetGroupHealth,
   listGroupMemberTools as apiListGroupMemberTools,
   listGroups as apiListGroups,
   listToolCallsAudit as apiListToolCallsAudit,
@@ -329,8 +331,21 @@ export function useSetMaxTurns() {
 export function useAddMember() {
   const refresh = useRefreshGroups();
   return useMutation<void, Error, { groupId: GroupId } & MemberInput>({
-    mutationFn: ({ groupId, name, roleTitle, rolePrompt, accentColor, isMock }) =>
-      apiAddMember(groupId, { name, roleTitle, rolePrompt, accentColor, isMock }),
+    mutationFn: ({
+      groupId,
+      name,
+      roleTitle,
+      rolePrompt,
+      accentColor,
+      isMock,
+    }) =>
+      apiAddMember(groupId, {
+        name,
+        roleTitle,
+        rolePrompt,
+        accentColor,
+        isMock,
+      }),
     onSuccess: (_data, { groupId }) => {
       refresh(groupId);
     },
@@ -374,11 +389,7 @@ export function useSetMemberRolePrompt() {
 
 export function useSetSharedContext() {
   const refresh = useRefreshGroups();
-  return useMutation<
-    void,
-    Error,
-    { groupId: GroupId; sharedContext: string }
-  >({
+  return useMutation<void, Error, { groupId: GroupId; sharedContext: string }>({
     mutationFn: ({ groupId, sharedContext }) =>
       apiSetSharedContext(groupId, sharedContext),
     onSuccess: (_data, { groupId }) => {
@@ -734,6 +745,19 @@ export function useCancelAgentRun() {
         queryKey: ["admin", "groups", groupId.toString(), "agent-runs"],
       });
     },
+  });
+}
+
+export function useGroupHealth(groupId: GroupId | null, enabled = true) {
+  return useQuery<GroupHealthReport | null>({
+    queryKey:
+      groupId === null
+        ? ["admin", "group-health", "none"]
+        : ["admin", "groups", groupId.toString(), "health"],
+    queryFn: () =>
+      groupId === null ? Promise.resolve(null) : apiGetGroupHealth(groupId),
+    enabled: groupId !== null && enabled,
+    refetchInterval: 10_000,
   });
 }
 
