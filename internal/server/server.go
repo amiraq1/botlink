@@ -56,6 +56,18 @@ type Config struct {
 	// MetricsToken optionally authorizes GET /metrics via Bearer or X-Metrics-Token
 	// in addition to the standard admin session cookie.
 	MetricsToken string
+	// AlertWebhookURL enables optional asynchronous signed alerts when set.
+	AlertWebhookURL string
+	// AlertWebhookSecret sets the HMAC-SHA256 signing key (X-Botlink-Signature).
+	AlertWebhookSecret string
+	// AlertMaxRetries sets transient failure retry attempts (default 3; -1 disables).
+	AlertMaxRetries int
+	// AlertTimeoutMs overrides the per-attempt webhook HTTP timeout (default 5000ms).
+	AlertTimeoutMs int64
+	// AlertBackoffBase overrides exponential retry delay base (useful in tests).
+	AlertBackoffBase time.Duration
+	// AlertAllowPrivateHosts permits loopback/private webhook destinations in non-production.
+	AlertAllowPrivateHosts bool
 	// Production indicates the server is running in production mode (enforcing secure cookies).
 	Production bool
 	// CookieSecure explicitly forces the Secure attribute on cookies.
@@ -121,6 +133,7 @@ type Server struct {
 	broker       *eventBroker
 	sched        *turnScheduler
 	agentRunner  *agent.Runner
+	alerts       *AlertDispatcher
 	streamCtx    context.Context
 	streamCancel context.CancelFunc
 
@@ -187,8 +200,14 @@ func New(cfg Config, st *store.Store) *Server {
 		Clock:          s.clock,
 		Logger:         s.log,
 	})
+	s.alerts = newAlertDispatcher(s.streamCtx, cfg, s.log)
 	st.SetChangeHook(s.onGroupChange)
 	st.SetToolCancelHook(s.cancelToolCallsByIDs)
+	st.SetAlertHook(func(ev store.AlertEvent) {
+		if s.alerts != nil {
+			s.alerts.Enqueue(ev)
+		}
+	})
 	if len(s.trustedProxies) == 0 {
 		s.trustedProxies = parseCIDRs(DefaultTrustedProxies)
 	}
@@ -209,6 +228,9 @@ func (s *Server) Close() {
 	}
 	if s.streamCancel != nil {
 		s.streamCancel()
+	}
+	if s.alerts != nil {
+		s.alerts.Wait()
 	}
 	if s.broker != nil {
 		s.broker.closeAll()
@@ -243,6 +265,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/groups", s.requireAdmin(s.handleCreateGroup))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}", s.requireAdmin(s.handleGetGroup))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/health", s.requireAdmin(s.handleGetGroupHealth))
+	s.mux.HandleFunc("GET /api/admin/groups/{id}/events.jsonl", s.requireAdmin(s.handleExportGroupEventsJSONL))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events", s.requireAdmin(s.handleGroupEvents))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/leader-message", s.requireAdmin(s.handleLeaderMessage))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/skip", s.requireAdmin(s.handleSkip))
@@ -1248,6 +1271,27 @@ func (s *Server) handleGetGroupHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleExportGroupEventsJSONL(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	payload, err := s.store.BuildRoomEventsJSONL(
+		r.Context(), id,
+		s.adminPassword, s.metricsToken, s.cfg.AlertWebhookSecret,
+	)
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="botlink-group-%d-events.jsonl"`, id))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
 }
 
 func (s *Server) metricsAuthorized(r *http.Request) bool {

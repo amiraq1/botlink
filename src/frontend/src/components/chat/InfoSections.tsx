@@ -18,6 +18,7 @@ import {
   MAX_SUMMARY_CHARS,
   TurnMode,
   type UsageSummary,
+  fetchGroupEventsJsonl,
 } from "@/lib/api";
 import {
   buildMarkdownFilename,
@@ -265,15 +266,14 @@ export function MaxTurnsSection({ group }: { group: Group }) {
 }
 
 export function ExportSection({ detail }: { detail: GroupDetail }) {
-  const [exported, setExported] = useState(false);
+  const [exported, setExported] = useState<"" | "markdown" | "jsonl">("");
+  const [jsonlBusy, setJsonlBusy] = useState(false);
+  const [jsonlError, setJsonlError] = useState("");
   const timerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
-  const handleExport = () => {
-    const markdown = formatConversationMarkdown(detail);
-    const filename = buildMarkdownFilename(detail.group.name, detail.group.id);
-    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+  const triggerDownload = (blob: Blob, filename: string, kind: "markdown" | "jsonl") => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -282,36 +282,97 @@ export function ExportSection({ detail }: { detail: GroupDetail }) {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setExported(true);
+    setExported(kind);
     window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setExported(false), 2500);
+    timerRef.current = window.setTimeout(() => setExported(""), 2500);
+  };
+
+  const handleExport = () => {
+    setJsonlError("");
+    const markdown = formatConversationMarkdown(detail);
+    const filename = buildMarkdownFilename(detail.group.name, detail.group.id);
+    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+    triggerDownload(blob, filename, "markdown");
+  };
+
+  const handleExportJsonl = async () => {
+    if (jsonlBusy) return;
+    setJsonlError("");
+    setJsonlBusy(true);
+    try {
+      const blob = await fetchGroupEventsJsonl(detail.group.id);
+      triggerDownload(
+        blob,
+        `botlink-group-${detail.group.id}-events.jsonl`,
+        "jsonl",
+      );
+    } catch (err) {
+      setJsonlError(
+        err instanceof Error ? err.message : "تعذر تصدير سجل الأحداث.",
+      );
+    } finally {
+      setJsonlBusy(false);
+    }
   };
 
   return (
-    <Section title="تصدير المحادثة">
+    <Section title="تصدير المحادثة وسجل الأحداث">
       <p className="text-xs leading-relaxed text-muted-foreground">
-        تنزيل نسخة محلية بصيغة Markdown تتضمن العنوان والأعضاء وجميع الرسائل (
-        {formatNumberAr(detail.messages.length)} رسالة) دون اتصال إضافي بالخادم.
+        تنزيل نسخة محلية بصيغة Markdown (
+        {formatNumberAr(detail.messages.length)} رسالة) أو سجل الأحداث الكامل
+        بصيغة JSONL منزوع الأسرار والتوكنات.
       </p>
-      <button
-        type="button"
-        data-ocid="groupinfo.export_markdown_button"
-        onClick={handleExport}
-        className={cn(
-          CTRL,
-          "w-full border-border bg-secondary text-foreground hover:border-border-strong hover:bg-elevated",
-        )}
-      >
-        <Download aria-hidden="true" className="size-4" />
-        تصدير كـ Markdown
-      </button>
-      {exported ? (
+      <div className="space-y-2">
+        <button
+          type="button"
+          data-ocid="groupinfo.export_markdown_button"
+          onClick={handleExport}
+          className={cn(
+            CTRL,
+            "w-full border-border bg-secondary text-foreground hover:border-border-strong hover:bg-elevated",
+          )}
+        >
+          <Download aria-hidden="true" className="size-4" />
+          تصدير كـ Markdown
+        </button>
+        <button
+          type="button"
+          data-ocid="groupinfo.export_jsonl_button"
+          disabled={jsonlBusy}
+          onClick={handleExportJsonl}
+          className={cn(
+            CTRL,
+            "w-full border-border bg-secondary text-foreground hover:border-border-strong hover:bg-elevated",
+          )}
+        >
+          <Download aria-hidden="true" className="size-4" />
+          {jsonlBusy ? "جارٍ تجهيز JSONL..." : "تصدير سجل الأحداث (JSONL)"}
+        </button>
+      </div>
+      {exported === "markdown" ? (
         <output
           data-ocid="groupinfo.export_success_state"
           className="block text-xs text-success"
         >
           تم تجهيز ملف Markdown وتنزيله ✓
         </output>
+      ) : null}
+      {exported === "jsonl" ? (
+        <output
+          data-ocid="groupinfo.export_jsonl_success_state"
+          className="block text-xs text-success"
+        >
+          تم تصدير سجل الأحداث (JSONL) منزوع الأسرار ✓
+        </output>
+      ) : null}
+      {jsonlError ? (
+        <p
+          role="alert"
+          data-ocid="groupinfo.export_jsonl_error_state"
+          className="text-xs text-destructive"
+        >
+          {jsonlError}
+        </p>
       ) : null}
     </Section>
   );

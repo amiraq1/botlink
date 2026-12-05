@@ -366,6 +366,17 @@ export async function getGroupHealth(
   }
 }
 
+export async function fetchGroupEventsJsonl(id: GroupId): Promise<Blob> {
+  const res = await fetch(`/api/admin/groups/${id}/events.jsonl`, {
+    method: "GET",
+    credentials: "include",
+  });
+  if (!res.ok) {
+    throw new ApiError(res.status, `تعذر تصدير سجل الأحداث (${res.status})`);
+  }
+  return res.blob();
+}
+
 export async function sendLeaderMessage(
   groupId: GroupId,
   text: string,
