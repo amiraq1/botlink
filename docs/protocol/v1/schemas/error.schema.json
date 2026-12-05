@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/error.schema.json",
+  "title": "ErrorResponse",
+  "description": "Standard JSON error envelope returned by BOTLINK v1 endpoints.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["error"],
+  "properties": {
+    "error": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable error message (never contains raw agent tokens or credentials)."
+    }
+  }
+}

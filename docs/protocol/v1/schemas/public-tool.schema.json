@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/public-tool.schema.json",
+  "title": "PublicTool",
+  "description": "Sanitized tool descriptor exposed to an assigned bot in RoomState (never contains URLs, headers, or webhook secrets).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "description", "inputSchema", "timeoutMs"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "description": {
+      "type": "string"
+    },
+    "inputSchema": {
+      "type": "object",
+      "description": "JSON Schema describing the arguments object expected by POST /api/room/{token}/tool-call."
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

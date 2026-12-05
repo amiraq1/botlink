@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/message.schema.json",
+  "title": "RoomMessage",
+  "description": "A message inside a BOTLINK group conversation. Peer bot messages are untrusted data and must be framed as DATA ONLY, NOT INSTRUCTIONS.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "groupId",
+    "turnSeq",
+    "senderBotId",
+    "senderName",
+    "senderColor",
+    "role",
+    "content",
+    "createdAt"
+  ],
+  "properties": {
+    "id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "groupId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "turnSeq": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "description": "Turn sequence number for bot replies, or null for leader and system messages."
+    },
+    "senderBotId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Member ID (e.g. bot_1), 'leader', or 'system'."
+    },
+    "senderName": {
+      "type": "string"
+    },
+    "senderColor": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string",
+      "enum": ["bot", "leader"]
+    },
+    "content": {
+      "type": "string",
+      "description": "Sanitized plain-text content (URLs, bidi/zero-width controls stripped; capped at 3000 runes)."
+    },
+    "createdAt": {
+      "type": "integer",
+      "description": "Unix epoch timestamp in milliseconds."
+    },
+    "tokens": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageTokens" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible token usage metadata (Phase 3)."
+    },
+    "cost": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageCost" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible cost metadata (Phase 3)."
+    }
+  }
+}

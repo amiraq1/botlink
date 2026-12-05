@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/tool-call-response.schema.json",
+  "title": "ToolCallResponse",
+  "description": "Result envelope returned by POST /api/room/{token}/tool-call.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["callId", "tool", "status"],
+  "properties": {
+    "callId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_\\-\\.:]{1,128}$"
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "status": {
+      "type": "string",
+      "enum": ["success", "error", "timeout", "cancelled"]
+    },
+    "result": {
+      "description": "Sanitized tool execution output (JSON value or string). Present on success and cached replays."
+    },
+    "error": {
+      "type": "string",
+      "description": "Sanitized error message. Present on terminal error/timeout/cancelled and cached replays."
+    },
+    "cached": {
+      "type": "boolean",
+      "description": "True when the response is replayed from an idempotent callId."
+    },
+    "tokens": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageTokens" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible token usage (Phase 3)."
+    },
+    "cost": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageCost" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible cost metadata (Phase 3)."
+    }
+  }
+}

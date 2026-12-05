@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/reply-response.schema.json",
+  "title": "ReplyResponse",
+  "description": "Atomic deduplication response from POST /api/room/{token}/reply. Stale, duplicate, wrong-turn, non-running, mock, or empty-after-sanitization submits return HTTP 200 with accepted:false.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["accepted"],
+  "properties": {
+    "accepted": {
+      "type": "boolean"
+    },
+    "tokens": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageTokens" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible token usage recorded for the accepted reply (Phase 3)."
+    },
+    "cost": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageCost" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible cost recorded for the accepted reply (Phase 3)."
+    }
+  }
+}
