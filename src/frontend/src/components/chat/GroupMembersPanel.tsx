@@ -74,13 +74,18 @@ export default function GroupMembersPanel({
                   دوره الآن
                 </Badge>
               ) : (
-                <span
-                  aria-label={onlineMember ? "متصل" : "غير متصل"}
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    onlineMember ? "bg-success" : "bg-muted-foreground/40",
-                  )}
-                />
+                <span className="inline-flex shrink-0 items-center">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      onlineMember ? "bg-success" : "bg-muted-foreground/40",
+                    )}
+                  />
+                  <span className="sr-only">
+                    {onlineMember ? "متصل" : "غير متصل"}
+                  </span>
+                </span>
               )}
             </li>
           );

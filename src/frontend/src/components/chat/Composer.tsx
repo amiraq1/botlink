@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { SendHorizontal } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 
-/** Sticky composer: @mention chips, text input and Send. Disabled once the group has ended. */
+/** Sticky composer: @mention chips, text input and round Send button. Disabled while sending or once ended. */
 export default function Composer({
   detail,
   ended,
@@ -16,6 +16,7 @@ export default function Composer({
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const sendingRef = useRef(false);
   const send = useSendLeaderMessage();
 
   const insertMention = (name: string) => {
@@ -29,12 +30,16 @@ export default function Composer({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const captured = text.trim();
-    if (!captured || ended) return;
+    if (!captured || ended || sendingRef.current || send.isPending) return;
+    sendingRef.current = true;
     setError(null);
     setText("");
     send.mutate(
       { groupId: detail.group.id, text: captured },
       {
+        onSettled: () => {
+          sendingRef.current = false;
+        },
         onError: () => {
           setError("تعذر إرسال الرسالة. حاول مرة أخرى.");
           setText((current) => (current === "" ? captured : current));
@@ -49,13 +54,13 @@ export default function Composer({
     <form
       onSubmit={handleSubmit}
       data-ocid="groupchat.composer"
-      className="admin-composer shrink-0 px-3 pt-2.5 md:px-6"
+      className="admin-composer sticky bottom-0 shrink-0 px-3 pt-2 md:px-6"
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
         {detail.members.length > 0 ? (
           <div
             data-ocid="groupchat.mention_list"
-            className="scrollbar-thin -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1"
+            className="scrollbar-thin -mx-1 flex flex-nowrap gap-1.5 overflow-x-auto px-1 pb-1 md:flex-wrap md:overflow-x-visible"
           >
             {detail.members.map((m, i) => (
               <button
@@ -63,14 +68,14 @@ export default function Composer({
                 type="button"
                 data-ocid={`groupchat.mention_chip.${i + 1}`}
                 onClick={() => insertMention(m.name)}
-                disabled={ended}
-                dir="ltr"
+                disabled={ended || send.isPending}
+                dir="auto"
                 className={cn(
                   accentClass(m.accentColor, m.name),
-                  "mention-chip min-h-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
+                  "mention-chip min-h-8 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
                 )}
               >
-                @{m.name}
+                <bdi dir="auto">@{m.name}</bdi>
               </button>
             ))}
           </div>
@@ -84,30 +89,32 @@ export default function Composer({
             {error}
           </p>
         ) : null}
-        <div className="flex items-end gap-1.5 rounded-xl border border-border bg-elevated/50 p-1.5 transition-[border-color,box-shadow] duration-fast focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
+        <div className="flex items-end gap-1.5 rounded-full border border-border bg-elevated/50 p-1.5 transition-[border-color,box-shadow] duration-fast focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
           <input
             ref={inputRef}
             value={text}
             onChange={(e) => setText(e.target.value)}
             data-ocid="groupchat.message_input"
             aria-label="رسالة للفريق"
-            disabled={ended}
+            disabled={ended || send.isPending}
             autoComplete="off"
             placeholder={
               ended
                 ? "انتهت المحادثة ولا يمكن إرسال رسائل"
                 : "اكتب رسالة للفريق أو استخدم @اسم_البوت…"
             }
-            className="h-10 min-w-0 flex-1 bg-transparent px-2.5 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
+            className="h-10 min-w-0 flex-1 bg-transparent px-3 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
           />
           <button
             type="submit"
             data-ocid="groupchat.send_button"
             disabled={!canSend}
             aria-label="إرسال الرسالة"
-            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-primary-foreground transition-[background-color,opacity] duration-fast hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex size-10 shrink-0 items-center justify-center gap-2 rounded-full bg-primary text-sm font-bold text-primary-foreground transition-[background-color,opacity] duration-fast hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-4"
           >
-            <span className="hidden sm:inline">إرسال</span>
+            <span className="hidden sm:inline">
+              {send.isPending ? "جارٍ الإرسال…" : "إرسال"}
+            </span>
             <SendHorizontal
               aria-hidden="true"
               className="size-4 rtl:-scale-x-100"

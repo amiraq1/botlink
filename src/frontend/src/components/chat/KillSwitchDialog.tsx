@@ -43,7 +43,7 @@ export function KillSwitchDialog({ controls }: { controls: GroupControls }) {
             data-ocid="groupchat.kill_confirm_button"
             onClick={controls.confirmKill}
             disabled={controls.busy}
-            className="rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            className="rounded-full bg-destructive font-bold text-background hover:bg-destructive/90"
           >
             تأكيد الإيقاف الفوري
           </AlertDialogAction>

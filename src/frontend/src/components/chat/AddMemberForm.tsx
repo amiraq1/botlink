@@ -118,7 +118,7 @@ export default function AddMemberForm({
           onChange={(e) => setIsMock(e.target.checked)}
           disabled={full}
           data-ocid="groupinfo.member_mock_checkbox"
-          className="size-5 accent-primary"
+          className="size-6 accent-primary"
         />
         شريك تجريبي (Mock Partner) يرد تلقائياً
       </label>
