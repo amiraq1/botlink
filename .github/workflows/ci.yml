@@ -32,9 +32,12 @@ jobs:
 
       - name: Go checks
         run: |
-          test -z "$(gofmt -l cmd internal)"
+          test -z "$(gofmt -l cmd internal sdk)"
           go vet ./...
           go test -race ./...
+
+      - name: Python SDK tests
+        run: python3 -m unittest discover -s sdk/python/tests
 
       - uses: pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9
         with:
