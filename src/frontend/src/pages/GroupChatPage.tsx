@@ -1,5 +1,5 @@
 import ChatTopBar from "@/components/chat/ChatTopBar";
-import Composer from "@/components/chat/Composer";
+import Composer, { type ComposerHandle } from "@/components/chat/Composer";
 import ControlPanel from "@/components/chat/ControlPanel";
 import GroupInfoSheet from "@/components/chat/GroupInfoSheet";
 import GroupMembersPanel from "@/components/chat/GroupMembersPanel";
@@ -19,7 +19,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useGroupDetail } from "@/hooks/useAdminQueries";
 import { useGroupEvents } from "@/hooks/useLiveEvents";
-import type { GroupDetail } from "@/lib/api";
+import type { GroupDetail, Message, MessageId } from "@/lib/api";
+import { formatQuoteForComposer } from "@/lib/chatStream";
 import { formatNumberAr, parseGroupId } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
@@ -30,7 +31,7 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 
 function NotFound() {
   return (
@@ -164,8 +165,28 @@ function Chat({
   const [infoOpen, setInfoOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [mobileView, setMobileView] = useState<"chat" | "members">("chat");
+  const [highlightedIds, setHighlightedIds] = useState<ReadonlySet<MessageId>>(
+    () => new Set(),
+  );
+  const composerRef = useRef<ComposerHandle>(null);
   const controls = useGroupControls(detail.group.id, detail.group.status);
   const openInfo = () => setInfoOpen(true);
+
+  const handleQuote = useCallback((message: Message) => {
+    composerRef.current?.insertQuote(formatQuoteForComposer(message));
+  }, []);
+
+  const handleToggleHighlight = useCallback((messageId: MessageId) => {
+    setHighlightedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
+  }, []);
 
   return (
     <>
@@ -179,11 +200,14 @@ function Chat({
 
       <div className="flex min-h-0 flex-1">
         {/* Roster column — start side (right in RTL). */}
-        <aside className="hidden w-60 shrink-0 flex-col border-e border-border bg-surface/40 xl:flex">
+        <aside
+          aria-label="قائمة الأعضاء"
+          className="hidden w-60 shrink-0 flex-col border-e border-border bg-surface/40 xl:flex"
+        >
           <GroupMembersPanel detail={detail} onOpenInfo={openInfo} />
         </aside>
 
-        <div className="flex min-w-0 flex-1 flex-col">
+        <main className="flex min-w-0 flex-1 flex-col">
           {/* Mobile / tablet tabs */}
           <div className="flex shrink-0 items-center gap-1 border-b border-border bg-surface/50 px-2 py-1.5 xl:hidden">
             <div
@@ -222,7 +246,14 @@ function Chat({
               mobileView === "members" && "hidden xl:flex",
             )}
           >
-            <MessageStream detail={detail} onOpenInfo={openInfo} />
+            <MessageStream
+              detail={detail}
+              onOpenInfo={openInfo}
+              highlightedIds={highlightedIds}
+              canQuote={!controls.ended}
+              onQuote={handleQuote}
+              onToggleHighlight={handleToggleHighlight}
+            />
             {syncError ? (
               <div
                 role="alert"
@@ -259,17 +290,24 @@ function Chat({
               </p>
             ) : null}
             <TurnStatusBar detail={detail} controls={controls} />
-            <Composer detail={detail} ended={controls.ended} />
+            <Composer
+              ref={composerRef}
+              detail={detail}
+              ended={controls.ended}
+            />
           </div>
           {mobileView === "members" ? (
             <div className="flex min-h-0 flex-1 flex-col bg-surface/20 xl:hidden">
               <GroupMembersPanel detail={detail} onOpenInfo={openInfo} />
             </div>
           ) : null}
-        </div>
+        </main>
 
         {/* Controls column — end side (left in RTL). */}
-        <aside className="hidden w-72 shrink-0 flex-col border-s border-border bg-surface/40 xl:flex">
+        <aside
+          aria-label="لوحة التحكم"
+          className="hidden w-72 shrink-0 flex-col border-s border-border bg-surface/40 xl:flex"
+        >
           <ControlPanel
             detail={detail}
             controls={controls}
@@ -340,6 +378,7 @@ export default function GroupChatPage({ id }: { id: string }) {
   } else {
     body = (
       <Chat
+        key={data.group.id}
         detail={data}
         live={live}
         syncError={isError}

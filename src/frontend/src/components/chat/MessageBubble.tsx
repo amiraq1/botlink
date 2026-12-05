@@ -1,19 +1,228 @@
 import BotAvatar from "@/components/chat/BotAvatar";
-import { type Message, MessageRole } from "@/lib/api";
-import { accentClass, formatClockAr } from "@/lib/convert";
+import { writeClipboard } from "@/components/chat/CopyButton";
+import { type Message, type MessageId, MessageRole } from "@/lib/api";
+import {
+  type MentionMember,
+  countMessageLines,
+  parseMessageMentions,
+} from "@/lib/chatStream";
+import { accentClass, formatClockAr, formatNumberAr } from "@/lib/convert";
 import { cn } from "@/lib/utils";
-import { memo } from "react";
+import {
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Reply,
+} from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+
+const EMPTY_MEMBERS: readonly MentionMember[] = [];
+
+function renderMessageContent(
+  content: string,
+  members: readonly MentionMember[],
+  inLeaderBubble: boolean,
+) {
+  const segments = parseMessageMentions(content, members);
+  if (segments.length === 1 && segments[0].type === "text") {
+    return content;
+  }
+  return segments.map((segment, idx) =>
+    segment.type === "text" ? (
+      segment.value
+    ) : (
+      <bdi
+        key={`${idx}-${segment.member.botId}`}
+        dir="auto"
+        data-mention="true"
+        className={cn(
+          accentClass(segment.member.accentColor, segment.member.name),
+          "mx-0.5 inline-flex items-center rounded-md border px-1.5 py-0.5 text-[0.9em] font-semibold leading-none text-bot",
+          inLeaderBubble
+            ? "border-[oklch(var(--bot-accent)/0.6)] bg-background/90"
+            : "border-[oklch(var(--bot-accent)/0.5)] bg-background/80",
+        )}
+      >
+        {segment.value}
+      </bdi>
+    ),
+  );
+}
+
+function MessageActions({
+  message,
+  index,
+  isLeader,
+  highlighted,
+  canQuote,
+  onQuote,
+  onToggleHighlight,
+}: {
+  message: Message;
+  index: number;
+  isLeader: boolean;
+  highlighted: boolean;
+  canQuote: boolean;
+  onQuote?: (message: Message) => void;
+  onToggleHighlight?: (messageId: MessageId) => void;
+}) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  const handleCopy = async () => {
+    const ok = await writeClipboard(message.content);
+    setCopyState(ok ? "copied" : "failed");
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopyState("idle"), 1800);
+  };
+
+  const copyLabel =
+    copyState === "copied"
+      ? "تم نسخ نص الرسالة"
+      : copyState === "failed"
+        ? "تعذر نسخ نص الرسالة"
+        : "نسخ نص الرسالة";
+
+  const btnBase =
+    "inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-full border border-transparent px-2 text-2xs font-medium text-muted-foreground transition-colors duration-fast hover:border-border hover:bg-secondary/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
+
+  return (
+    <div
+      data-ocid={`groupchat.message_actions.${index}`}
+      className="flex flex-wrap items-center gap-1 pt-0.5"
+    >
+      <button
+        type="button"
+        data-ocid={`groupchat.message_copy.${index}`}
+        onClick={handleCopy}
+        aria-label={copyLabel}
+        title="نسخ نص الرسالة"
+        className={cn(
+          btnBase,
+          copyState === "copied" &&
+            "border-success/40 bg-success-soft text-success hover:border-success/50 hover:bg-success-soft hover:text-success",
+          copyState === "failed" &&
+            "border-destructive/40 bg-destructive-soft text-destructive",
+        )}
+      >
+        {copyState === "copied" ? (
+          <Check aria-hidden="true" className="size-3.5" />
+        ) : (
+          <Copy aria-hidden="true" className="size-3.5" />
+        )}
+        <span className="sr-only" aria-live="polite">
+          {copyLabel}
+        </span>
+      </button>
+
+      {onQuote ? (
+        <button
+          type="button"
+          data-ocid={`groupchat.message_quote.${index}`}
+          onClick={() => onQuote(message)}
+          disabled={!canQuote}
+          aria-label={
+            isLeader
+              ? "اقتباس ورد في حقل الكتابة"
+              : `اقتباس ورد كقائد على ${message.senderName}`
+          }
+          className={cn(
+            btnBase,
+            "px-2.5 disabled:pointer-events-none disabled:opacity-40",
+          )}
+        >
+          <Reply aria-hidden="true" className="size-3.5" />
+          <span>اقتباس ورد</span>
+        </button>
+      ) : null}
+
+      {onToggleHighlight ? (
+        <button
+          type="button"
+          data-ocid={`groupchat.message_highlight.${index}`}
+          aria-pressed={highlighted}
+          aria-label={highlighted ? "مميّزة — إلغاء التمييز" : "تمييز نقطة مهمة"}
+          onClick={() => onToggleHighlight(message.id)}
+          className={cn(
+            btnBase,
+            highlighted &&
+              "border-warning/50 bg-warning-soft px-2.5 text-warning hover:border-warning/70 hover:bg-warning-soft hover:text-warning",
+          )}
+        >
+          <Bookmark
+            aria-hidden="true"
+            className={cn("size-3.5", highlighted && "fill-current")}
+          />
+          {highlighted ? <span>مميّزة</span> : null}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 /** One chat message: system pill, leader (end side), or bot (start side, accent avatar). */
 function MessageBubble({
   message,
   index,
+  grouped = false,
+  members = EMPTY_MEMBERS,
+  highlighted = false,
+  canQuote = true,
+  onQuote,
+  onToggleHighlight,
 }: {
   message: Message;
   index: number;
+  grouped?: boolean;
+  members?: readonly MentionMember[];
+  highlighted?: boolean;
+  canQuote?: boolean;
+  onQuote?: (message: Message) => void;
+  onToggleHighlight?: (messageId: MessageId) => void;
 }) {
   const isSystem = message.senderBotId === "system";
   const isLeader = message.role === MessageRole.leader;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const { lineCount, isLong } = useMemo(
+    () =>
+      isSystem
+        ? { lineCount: 1, isLong: false }
+        : countMessageLines(message.content),
+    [isSystem, message.content],
+  );
+  const collapsed = isLong && !expanded;
+
+  const renderedContent = useMemo(
+    () => renderMessageContent(message.content, members, isLeader),
+    [message.content, members, isLeader],
+  );
+
+  const handleToggleExpand = () => {
+    const willCollapse = expanded;
+    setExpanded((prev) => !prev);
+    if (willCollapse) {
+      window.requestAnimationFrame(() => {
+        const row = rowRef.current;
+        if (!row) return;
+        const stream = row.closest('[data-ocid="groupchat.stream"]');
+        if (!stream) return;
+        const rowTop = row.getBoundingClientRect().top;
+        const streamTop = stream.getBoundingClientRect().top;
+        if (rowTop < streamTop) {
+          row.scrollIntoView({ block: "nearest", behavior: "auto" });
+        }
+      });
+    }
+  };
+
   const time = (
     <time
       dateTime={new Date(message.createdAt).toISOString()}
@@ -34,7 +243,7 @@ function MessageBubble({
             dir="auto"
             className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
           >
-            {message.content}
+            {renderedContent}
           </p>
           <time
             dateTime={new Date(message.createdAt).toISOString()}
@@ -47,28 +256,92 @@ function MessageBubble({
     );
   }
 
+  const expandButton = isLong ? (
+    <button
+      type="button"
+      data-ocid={`groupchat.message_toggle.${index}`}
+      aria-expanded={expanded}
+      onClick={handleToggleExpand}
+      className={cn(
+        "mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+        isLeader
+          ? "border-border/60 bg-background/80 text-foreground hover:bg-background/95"
+          : "border-border bg-surface/80 text-foreground hover:bg-elevated",
+      )}
+    >
+      {expanded ? (
+        <>
+          <ChevronUp aria-hidden="true" className="size-3.5" />
+          طيّ الرد ({formatNumberAr(lineCount)} سطرًا)
+        </>
+      ) : (
+        <>
+          <ChevronDown aria-hidden="true" className="size-3.5" />
+          عرض كامل الرد ({formatNumberAr(lineCount)} سطرًا)
+        </>
+      )}
+    </button>
+  ) : null;
+
+  const highlightBadge = highlighted ? (
+    <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-2xs font-semibold text-warning">
+      <Bookmark aria-hidden="true" className="size-3 fill-current" />
+      نقطة مميّزة
+    </span>
+  ) : null;
+
   if (isLeader) {
     return (
       <div
+        ref={rowRef}
         data-ocid={`groupchat.message.${index}`}
-        className="msg-row flex animate-message-in justify-end gap-2"
+        data-grouped={grouped ? "true" : undefined}
+        data-highlighted={highlighted ? "true" : undefined}
+        className={cn(
+          "msg-row group/msg flex animate-message-in justify-end gap-2",
+          grouped && "-mt-2",
+        )}
       >
         <div className="flex min-w-0 max-w-[85%] flex-col items-start gap-1 md:max-w-[65%]">
-          <span className="px-1 text-2xs font-bold text-primary">القائد</span>
+          {!grouped || highlighted ? (
+            <div className="flex flex-wrap items-center gap-1.5 px-1">
+              {!grouped ? (
+                <span className="text-2xs font-bold text-primary">القائد</span>
+              ) : null}
+              {highlightBadge}
+            </div>
+          ) : null}
           <div className="flex items-end gap-2">
             <div
-              className="bubble-leader min-w-0 px-4 py-2.5 text-base leading-relaxed"
-              style={{ borderStartEndRadius: 6 }}
+              className={cn(
+                "bubble-leader min-w-0 px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
+                highlighted &&
+                  "ring-2 ring-warning/80 ring-offset-2 ring-offset-background",
+              )}
+              style={grouped ? undefined : { borderStartEndRadius: 6 }}
             >
               <p
                 dir="auto"
-                className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                className={cn(
+                  "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+                  collapsed && "line-clamp-[16]",
+                )}
               >
-                {message.content}
+                {renderedContent}
               </p>
+              {expandButton}
             </div>
             {time}
           </div>
+          <MessageActions
+            message={message}
+            index={index}
+            isLeader
+            highlighted={highlighted}
+            canQuote={canQuote}
+            onQuote={onQuote}
+            onToggleHighlight={onToggleHighlight}
+          />
         </div>
       </div>
     );
@@ -76,33 +349,68 @@ function MessageBubble({
 
   return (
     <div
+      ref={rowRef}
       data-ocid={`groupchat.message.${index}`}
+      data-grouped={grouped ? "true" : undefined}
+      data-highlighted={highlighted ? "true" : undefined}
       className={cn(
         accentClass(message.senderColor, message.senderBotId),
-        "msg-row flex animate-message-in items-start justify-start gap-2.5",
+        "msg-row group/msg flex animate-message-in items-start justify-start gap-2.5",
+        grouped && "-mt-2",
       )}
     >
-      <BotAvatar
-        name={message.senderName}
-        accentColor={message.senderColor}
-        size="md"
-        className="mt-5"
-      />
+      {grouped ? (
+        <span aria-hidden="true" className="w-10 shrink-0" />
+      ) : (
+        <BotAvatar
+          name={message.senderName}
+          accentColor={message.senderColor}
+          size="md"
+          className="mt-5"
+        />
+      )}
       <div className="flex min-w-0 max-w-[85%] flex-col gap-1 md:max-w-[65%]">
-        <span className="px-1 text-2xs font-bold text-bot">
-          <bdi>{message.senderName}</bdi>
-        </span>
+        {!grouped || highlighted ? (
+          <div className="flex flex-wrap items-center gap-1.5 px-1">
+            {!grouped ? (
+              <span className="text-2xs font-bold text-bot">
+                <bdi>{message.senderName}</bdi>
+              </span>
+            ) : null}
+            {highlightBadge}
+          </div>
+        ) : null}
         <div className="flex items-end gap-2">
-          <div className="bubble-bot bubble-tail min-w-0 px-4 py-2.5 text-base leading-relaxed">
+          <div
+            className={cn(
+              "bubble-bot min-w-0 px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
+              !grouped && "bubble-tail",
+              highlighted &&
+                "ring-2 ring-warning/80 ring-offset-2 ring-offset-background",
+            )}
+          >
             <p
               dir="auto"
-              className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+              className={cn(
+                "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+                collapsed && "line-clamp-[16]",
+              )}
             >
-              {message.content}
+              {renderedContent}
             </p>
+            {expandButton}
           </div>
           {time}
         </div>
+        <MessageActions
+          message={message}
+          index={index}
+          isLeader={false}
+          highlighted={highlighted}
+          canQuote={canQuote}
+          onQuote={onQuote}
+          onToggleHighlight={onToggleHighlight}
+        />
       </div>
     </div>
   );

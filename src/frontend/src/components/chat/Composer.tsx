@@ -3,28 +3,64 @@ import type { GroupDetail } from "@/lib/api";
 import { accentClass } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import { SendHorizontal } from "lucide-react";
-import { type FormEvent, useRef, useState } from "react";
+import {
+  type FormEvent,
+  forwardRef,
+  useCallback,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+
+export interface ComposerHandle {
+  insertQuote: (snippet: string) => void;
+}
 
 /** Sticky composer: @mention chips, text input and round Send button. Disabled while sending or once ended. */
-export default function Composer({
-  detail,
-  ended,
-}: {
-  detail: GroupDetail;
-  ended: boolean;
-}) {
+const Composer = forwardRef<
+  ComposerHandle,
+  {
+    detail: GroupDetail;
+    ended: boolean;
+  }
+>(function Composer({ detail, ended }, ref) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const sendingRef = useRef(false);
   const send = useSendLeaderMessage();
 
+  const focusInputAtEnd = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertQuote: (snippet: string) => {
+        if (ended || send.isPending || !snippet) return;
+        setText((current) => {
+          const trimmed = current.trimEnd();
+          return trimmed ? `${trimmed} ${snippet}` : snippet;
+        });
+        focusInputAtEnd();
+      },
+    }),
+    [ended, focusInputAtEnd, send.isPending],
+  );
+
   const insertMention = (name: string) => {
     setText((current) => {
       const spacer = current.length > 0 && !current.endsWith(" ") ? " " : "";
       return `${current}${spacer}@${name} `;
     });
-    inputRef.current?.focus();
+    focusInputAtEnd();
   };
 
   const handleSubmit = (event: FormEvent) => {
@@ -124,4 +160,6 @@ export default function Composer({
       </div>
     </form>
   );
-}
+});
+
+export default Composer;
