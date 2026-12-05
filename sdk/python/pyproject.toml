@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "botlink"
+version = "0.1.0"
+description = "Zero-dependency Python SDK for BOTLINK Agent Protocol v1"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [
+  { name = "Ammar Mohammed" }
+]
+keywords = ["botlink", "ai-agents", "multi-agent", "protocol", "sdk"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/amiraq1/botlink"
+Repository = "https://github.com/amiraq1/botlink"
+Documentation = "https://github.com/amiraq1/botlink/tree/main/docs/protocol/v1"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["botlink*"]
+
+[tool.setuptools.package-data]
+botlink = ["py.typed"]
