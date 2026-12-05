@@ -38,12 +38,12 @@ func (s *Server) handleRoomEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		if ok, retry := s.badTokenLimiter.check(ip, now); !ok {
+		if ok, retry := s.badTokenLimiter.Check(ip, now); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			writeError(w, http.StatusTooManyRequests, "too many bad token attempts, try again later")
 			return
 		}
-		s.badTokenLimiter.hit(ip, now)
+		s.badTokenLimiter.Hit(ip, now)
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -56,13 +56,13 @@ func (s *Server) handleRoomEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID int64, revalidateAdmin bool) {
-	sub, ok := s.broker.subscribe(groupID)
+	sub, ok := s.broker.Subscribe(groupID)
 	if !ok {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "event stream unavailable")
 		return
 	}
-	defer s.broker.unsubscribe(groupID, sub)
+	defer s.broker.Unsubscribe(groupID, sub)
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -105,7 +105,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID in
 			return
 		case <-s.streamCtx.Done():
 			return
-		case <-sub.closing:
+		case <-sub.Closing():
 			return
 		case <-life.C:
 			return
@@ -117,7 +117,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID in
 			if !writeFrame(": ping\n\n") {
 				return
 			}
-		case <-sub.events:
+		case <-sub.Events():
 			if !writeFrame(changeFrame) {
 				return
 			}

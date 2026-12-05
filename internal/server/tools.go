@@ -38,12 +38,12 @@ func (s *Server) handleRoomToolCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !exists {
-		if ok, retry := s.badTokenLimiter.check(ip, now); !ok {
+		if ok, retry := s.badTokenLimiter.Check(ip, now); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			writeError(w, http.StatusTooManyRequests, "too many bad token attempts, try again later")
 			return
 		}
-		s.badTokenLimiter.hit(ip, now)
+		s.badTokenLimiter.Hit(ip, now)
 		writeError(w, http.StatusNotFound, "member not found")
 		return
 	}

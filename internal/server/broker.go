@@ -19,8 +19,16 @@ type subscription struct {
 	once    sync.Once
 }
 
+func (s *subscription) Events() <-chan struct{}  { return s.events }
+func (s *subscription) Closing() <-chan struct{} { return s.closing }
+
 func (s *subscription) close() {
 	s.once.Do(func() { close(s.closing) })
+}
+
+// NewInMemoryEventBroker returns the default bounded in-memory EventBroker.
+func NewInMemoryEventBroker(maxTotal, maxPerGroup int) EventBroker {
+	return newEventBroker(maxTotal, maxPerGroup)
 }
 
 func newEventBroker(maxTotal, maxPerGroup int) *eventBroker {
@@ -31,7 +39,10 @@ func newEventBroker(maxTotal, maxPerGroup int) *eventBroker {
 	}
 }
 
-func (b *eventBroker) subscribe(groupID int64) (*subscription, bool) {
+func (b *eventBroker) Subscribe(groupID int64) (EventSubscription, bool) {
+	if b.maxTotal <= 0 || b.maxPerGroup <= 0 {
+		return nil, false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	set := b.subs[groupID]
@@ -51,11 +62,15 @@ func (b *eventBroker) subscribe(groupID int64) (*subscription, bool) {
 	return sub, true
 }
 
-func (b *eventBroker) unsubscribe(groupID int64, sub *subscription) {
+func (b *eventBroker) Unsubscribe(groupID int64, sub EventSubscription) {
+	s, ok := sub.(*subscription)
+	if !ok || s == nil {
+		return
+	}
 	b.mu.Lock()
 	if set := b.subs[groupID]; set != nil {
-		if _, ok := set[sub]; ok {
-			delete(set, sub)
+		if _, exists := set[s]; exists {
+			delete(set, s)
 			b.total--
 			if len(set) == 0 {
 				delete(b.subs, groupID)
@@ -63,10 +78,10 @@ func (b *eventBroker) unsubscribe(groupID int64, sub *subscription) {
 		}
 	}
 	b.mu.Unlock()
-	sub.close()
+	s.close()
 }
 
-func (b *eventBroker) publish(groupID int64) {
+func (b *eventBroker) Publish(groupID int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for sub := range b.subs[groupID] {
@@ -77,7 +92,7 @@ func (b *eventBroker) publish(groupID int64) {
 	}
 }
 
-func (b *eventBroker) closeAll() {
+func (b *eventBroker) CloseAll() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, set := range b.subs {
@@ -89,7 +104,7 @@ func (b *eventBroker) closeAll() {
 	b.total = 0
 }
 
-func (b *eventBroker) totalSubscribers() int {
+func (b *eventBroker) TotalSubscribers() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.total
