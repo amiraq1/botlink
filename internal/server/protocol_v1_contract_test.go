@@ -451,6 +451,22 @@ func TestProtocolV1RoomStateAndETagContract(t *testing.T) {
 		t.Fatalf("conditional GET = %d (%d bytes); want 304 empty", rec304.Code, rec304.Body.Len())
 	}
 
+	// Set rolePrompt live and verify updated RoomState still satisfies schema + invalidates ETag.
+	if err := st.SetMemberRolePrompt(context.Background(), id, "bot_1", "Review SQLite migrations.", time.Now().UnixMilli()); err != nil {
+		t.Fatalf("SetMemberRolePrompt: %v", err)
+	}
+	reqRole := httptest.NewRequest("GET", "/api/room/"+token, nil)
+	reqRole.Header.Set("If-None-Match", etag)
+	recRole := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recRole, reqRole)
+	if recRole.Code != http.StatusOK {
+		t.Fatalf("after rolePrompt update = %d; want 200", recRole.Code)
+	}
+	roleVal := decodeJSONValue(t, recRole.Body.Bytes())
+	if err := reg.validateSchema("schemas/room-state.schema.json", reg.docs["schemas/room-state.schema.json"], roleVal, "$.withRolePrompt"); err != nil {
+		t.Fatalf("RoomState with rolePrompt contract violation: %v", err)
+	}
+
 	// Unknown token -> HTTP 200 JSON null.
 	recNull := doReq(t, srv, "GET", "/api/room/nonexistent-token-0000", nil)
 	if recNull.Code != http.StatusOK || recNull.Body.String() != "null" {

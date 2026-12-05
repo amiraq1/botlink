@@ -13,6 +13,7 @@ interface StatusBoxProps {
 
 export function StatusBox({ room, status }: StatusBoxProps) {
   const turn = displayTurn(room, status);
+  const rolePrompt = room.rolePrompt?.trim() ?? "";
   return (
     <section
       data-ocid="room.status.panel"
@@ -43,6 +44,14 @@ export function StatusBox({ room, status }: StatusBoxProps) {
           <bdi>{room.topic}</bdi>
         </>
       </p>
+      {rolePrompt ? (
+        <p
+          data-ocid="room.status.role_prompt"
+          className="mt-3 whitespace-pre-wrap break-words border-t border-foreground/30 pt-2 font-mono text-xs text-foreground"
+        >
+          Role Instructions: <bdi>{rolePrompt}</bdi>
+        </p>
+      ) : null}
     </section>
   );
 }

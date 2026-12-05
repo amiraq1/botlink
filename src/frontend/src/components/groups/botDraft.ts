@@ -13,15 +13,16 @@ export interface BotDraft {
   key: string;
   name: string;
   roleTitle: string;
+  rolePrompt: string;
   accentColor: string;
   isMock: boolean;
 }
 
 const PRESET: ReadonlyArray<Omit<BotDraft, "key" | "accentColor">> = [
-  { name: "Muse", roleTitle: "المخطط الإبداعي", isMock: false },
-  { name: "Grok Bot", roleTitle: "المحلل الناقد", isMock: false },
-  { name: "Cue", roleTitle: "منسق المهام", isMock: false },
-  { name: "MockPartner", roleTitle: "شريك تجريبي", isMock: true },
+  { name: "Muse", roleTitle: "المخطط الإبداعي", rolePrompt: "", isMock: false },
+  { name: "Grok Bot", roleTitle: "المحلل الناقد", rolePrompt: "", isMock: false },
+  { name: "Cue", roleTitle: "منسق المهام", rolePrompt: "", isMock: false },
+  { name: "MockPartner", roleTitle: "شريك تجريبي", rolePrompt: "", isMock: true },
 ];
 
 let counter = 0;
@@ -50,6 +51,7 @@ export function blankBot(existing: BotDraft[]): BotDraft {
     key: nextBotKey(),
     name: "",
     roleTitle: "",
+    rolePrompt: "",
     accentColor: paletteColor(index),
     isMock: false,
   };

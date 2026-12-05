@@ -34,6 +34,7 @@ const (
 	DefaultMaxTurns         = int64(20)
 	DefaultMockDelaySec     = int64(12)
 	DefaultTurnTimeoutSec   = int64(90)
+	MaxRolePromptRunes      = 1000
 )
 
 var (
@@ -132,6 +133,7 @@ type Member struct {
 	BotID       string `json:"botId"`
 	Name        string `json:"name"`
 	RoleTitle   string `json:"roleTitle"`
+	RolePrompt  string `json:"rolePrompt"`
 	AccentColor string `json:"accentColor"`
 	IsMock      bool   `json:"isMock"`
 	// IsManaged marks a member managed via managed_agents (enabled or disabled).
@@ -186,6 +188,7 @@ type RoomState struct {
 	BotID       string       `json:"botId"`
 	BotName     string       `json:"botName"`
 	RoleTitle   string       `json:"roleTitle"`
+	RolePrompt  string       `json:"rolePrompt,omitempty"`
 	GroupName   string       `json:"groupName"`
 	OnlineNames []string     `json:"onlineNames"`
 	TurnSeq     int64        `json:"turnSeq"`
@@ -199,6 +202,7 @@ type RoomState struct {
 type MemberInput struct {
 	Name        string `json:"name"`
 	RoleTitle   string `json:"roleTitle"`
+	RolePrompt  string `json:"rolePrompt"`
 	AccentColor string `json:"accentColor"`
 	IsMock      bool   `json:"isMock"`
 }
@@ -272,7 +276,7 @@ func (s *Store) key() []byte {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 10
+const CurrentSchemaVersion = 11
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1083,6 +1087,15 @@ WHERE (token_hash != '' OR token_enc != '')
 				return err
 			},
 		},
+		{
+			version: 11,
+			name:    "011_member_role_prompt",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				_, err := ensureConnColumn(ctx, conn, "bot_members", "role_prompt",
+					"TEXT NOT NULL DEFAULT ''")
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1129,6 +1142,9 @@ WHERE (token_hash != '' OR token_enc != '')
 		return err
 	}
 	if err := s.ensureColumn(ctx, "admin_sessions", "last_active_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "role_prompt", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 
@@ -1546,6 +1562,10 @@ func capText(t string, limit int) string {
 	return t
 }
 
+func sanitizeRolePrompt(raw string) string {
+	return capText(trimText(Sanitize(raw)), MaxRolePromptRunes)
+}
+
 func isOnline(m Member, nowMs int64) bool {
 	return m.IsMock || m.ManagedEnabled || nowMs-m.LastSeenAt <= OnlineWindowMs
 }
@@ -1571,6 +1591,7 @@ func buildMember(groupID int64, num int, in MemberInput, token string) Member {
 		BotID:       "bot_" + strconv.Itoa(num),
 		Name:        name,
 		RoleTitle:   capText(trimText(Sanitize(in.RoleTitle)), 60),
+		RolePrompt:  sanitizeRolePrompt(in.RolePrompt),
 		AccentColor: color,
 		IsMock:      in.IsMock,
 		AgentToken:  token,
@@ -1629,7 +1650,7 @@ func loadGroup(ctx context.Context, q querier, id int64) (*Group, error) {
 
 func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]Member, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.accent_color, b.is_mock,
+		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock,
 		        b.token_hash, b.token_enc, b.last_seen_at,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
 		        COALESCE(ma.enabled, 0)
@@ -1646,7 +1667,7 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 		var isMock int
 		var isManaged int
 		var managedEnabled int
-		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.AccentColor,
+		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
 			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
@@ -1674,7 +1695,7 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 // selected on the anonymous path.
 func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.accent_color, b.is_mock, b.last_seen_at,
+		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock, b.last_seen_at,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
 		        COALESCE(ma.enabled, 0)
 		 FROM bot_members b
@@ -1690,7 +1711,7 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 		var isMock int
 		var isManaged int
 		var managedEnabled int
-		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.AccentColor,
+		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
 			&isMock, &m.LastSeenAt, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
@@ -1748,7 +1769,7 @@ func loadMemberByToken(ctx context.Context, q querier, token string, key []byte)
 	var isMock int
 	h := HashToken(token)
 	err := q.QueryRowContext(ctx, `
-		SELECT b.group_id, b.bot_id, b.name, b.role_title, b.accent_color, b.is_mock,
+		SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock,
 		       b.token_hash, b.token_enc, b.last_seen_at
 		FROM bot_members b
 		WHERE b.token_hash = ?
@@ -1756,7 +1777,7 @@ func loadMemberByToken(ctx context.Context, q querier, token string, key []byte)
 			SELECT 1 FROM managed_agents ma
 			WHERE ma.group_id = b.group_id AND ma.bot_id = b.bot_id
 		  )`, h).
-		Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.AccentColor,
+		Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
 			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1934,9 +1955,9 @@ func insertMember(ctx context.Context, q querier, m *Member, plainToken string, 
 	m.TokenEnc = enc
 	m.AgentToken = plainToken
 	_, err = ex.ExecContext(ctx,
-		`INSERT INTO bot_members (group_id, bot_id, name, role_title, accent_color, is_mock, token_hash, token_enc, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.GroupID, m.BotID, m.Name, m.RoleTitle, m.AccentColor, isMock, h, enc, m.LastSeenAt)
+		`INSERT INTO bot_members (group_id, bot_id, name, role_title, role_prompt, accent_color, is_mock, token_hash, token_enc, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.GroupID, m.BotID, m.Name, m.RoleTitle, m.RolePrompt, m.AccentColor, isMock, h, enc, m.LastSeenAt)
 	return err
 }
 

@@ -155,14 +155,26 @@ export function isGroupEnded(status: GroupStatus): boolean {
 
 /** Arabic label for a turn mode. */
 export function turnModeLabelAr(mode: TurnMode): string {
-  return mode === TurnMode.leader_round ? "جولة القائد" : "دور تلقائي";
+  switch (mode) {
+    case TurnMode.leader_round:
+      return "جولة القائد";
+    case TurnMode.review:
+      return "تدفق المراجعة";
+    default:
+      return "دور تلقائي";
+  }
 }
 
 /** Longer Arabic explanation for a turn mode. */
 export function turnModeHintAr(mode: TurnMode): string {
-  return mode === TurnMode.leader_round
-    ? "القائد يذكر البوتات بـ @ ويتحدثون بالترتيب"
-    : "يتناوب البوتات المتصلون تلقائياً";
+  switch (mode) {
+    case TurnMode.leader_round:
+      return "القائد يذكر البوتات بـ @ ويتحدثون بالترتيب";
+    case TurnMode.review:
+      return "كاتب ← مراجع ← معتمِد في دورات حتى الاعتماد أو بلوغ الحد";
+    default:
+      return "يتناوب البوتات المتصلون تلقائياً";
+  }
 }
 
 /** Presence dot: backend `online` flag (45s threshold); mock members are always present. */

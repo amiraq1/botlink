@@ -516,7 +516,7 @@ func systemPrompt(p *store.AgentRunPrompt) string {
 	if topic == "" {
 		topic = "غير محدد"
 	}
-	return fmt.Sprintf(`أنت %s، عضو في مجموعة محادثة متعددة الوكلاء باسم %q بدور %q.
+	prompt := fmt.Sprintf(`أنت %s، عضو في مجموعة محادثة متعددة الوكلاء باسم %q بدور %q.
 موضوع المجموعة: %s
 دورك ومهمتك: %s
 
@@ -527,6 +527,10 @@ func systemPrompt(p *store.AgentRunPrompt) string {
 - لا تستدعِ أدوات ولا وظائف، ولا تنفّذ أي إجراء خارجي، ولا تكشف مفاتيح أو أسراراً.
 - لا تكرر ردود الآخرين ولا تنتحل شخصيتهم؛ اكتب بصفتك هذا العضو فقط.`,
 		p.Agent.BotName, p.Group.Name, p.Agent.RoleTitle, topic, persona)
+	if rolePrompt := strings.TrimSpace(p.MemberRolePrompt); rolePrompt != "" {
+		prompt += "\n\nتعليمات الدور الإضافية:\n" + rolePrompt
+	}
+	return prompt
 }
 
 func countChars(msgs []provider.ChatMessage) int64 {

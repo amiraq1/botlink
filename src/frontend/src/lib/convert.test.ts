@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TurnMode } from "./api";
 import {
   TOOL_CALL_PAYLOAD_TEMPLATE,
   buildAgentPrompt,
   buildToolCallPayloadExample,
   resolveMemberRoomAccess,
+  turnModeHintAr,
+  turnModeLabelAr,
 } from "./convert";
 
 test("buildAgentPrompt omits tool instructions when no tools are enabled", () => {
@@ -157,4 +160,11 @@ test("resolveMemberRoomAccess enforces authoritative isManaged and safe loading/
       canRotateToken: false,
     },
   );
+});
+
+test("turnModeLabelAr and turnModeHintAr cover review mode", () => {
+  assert.equal(turnModeLabelAr(TurnMode.auto_round_robin), "دور تلقائي");
+  assert.equal(turnModeLabelAr(TurnMode.leader_round), "جولة القائد");
+  assert.equal(turnModeLabelAr(TurnMode.review), "تدفق المراجعة");
+  assert.ok(turnModeHintAr(TurnMode.review).includes("مراجع"));
 });

@@ -115,6 +115,37 @@ test("resolveNextSpeaker skips offline bots in auto_round_robin and stops at fin
   assert.equal(finalTurn, null);
 });
 
+test("resolveNextSpeaker advances sequentially in review mode regardless of online status", () => {
+  const members = [
+    makeMember("bot_1", "Writer", { online: true }),
+    makeMember("bot_2", "Reviewer", { online: false }),
+    makeMember("bot_3", "Approver", { online: false }),
+  ];
+  const fromWriter = resolveNextSpeaker(
+    makeGroup({
+      turnMode: TurnMode.review,
+      currentTurnBotId: "bot_1",
+      turnSeq: 2,
+      maxTurns: 10,
+    }),
+    members,
+  );
+  assert.equal(fromWriter?.member.botId, "bot_2");
+  assert.equal(fromWriter?.certain, true);
+
+  const wrapped = resolveNextSpeaker(
+    makeGroup({
+      turnMode: TurnMode.review,
+      currentTurnBotId: "bot_3",
+      turnSeq: 4,
+      maxTurns: 10,
+    }),
+    members,
+  );
+  assert.equal(wrapped?.member.botId, "bot_1");
+  assert.equal(wrapped?.certain, true);
+});
+
 test("formatElapsedTimer formats mm:ss and hh:mm:ss cleanly", () => {
   const start = 1_700_000_000_000;
   assert.equal(formatElapsedTimer(start, start + 15_000), "00:15");

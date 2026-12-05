@@ -18,6 +18,7 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  GitPullRequest,
   OctagonX,
   Pause,
   Repeat,
@@ -109,7 +110,12 @@ function GroupCard({
   const turn = clampTurn(group.turnSeq, group.maxTurns);
   const total = Number(group.maxTurns);
   const pct = total > 0 ? Math.min(100, Math.round((turn / total) * 100)) : 0;
-  const ModeIcon = group.turnMode === TurnMode.leader_round ? AtSign : Repeat;
+  const ModeIcon =
+    group.turnMode === TurnMode.leader_round
+      ? AtSign
+      : group.turnMode === TurnMode.review
+        ? GitPullRequest
+        : Repeat;
 
   return (
     <li

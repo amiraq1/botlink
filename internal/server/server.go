@@ -247,6 +247,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/members", s.requireAdmin(s.handleAddMember))
 	s.mux.HandleFunc("DELETE /api/admin/groups/{id}/members/{botId}", s.requireAdmin(s.handleRemoveMember))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/members/{botId}/rotate-token", s.requireAdmin(s.handleRotateToken))
+	s.mux.HandleFunc("POST /api/admin/groups/{id}/members/{botId}/role-prompt", s.requireAdmin(s.handleSetMemberRolePrompt))
 	s.mux.HandleFunc("POST /api/admin/sessions/revoke-all", s.requireAdmin(s.handleRevokeAllSessions))
 
 	// Tools Management (admin)
@@ -708,9 +709,9 @@ func (s *Server) handleRoomState(w http.ResponseWriter, r *http.Request) {
 // is only returned when nothing the agent can see has changed.
 func roomETagSeed(state *store.RoomState) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%d|%d|%s|%s|%s|%s|%s|%t|%d|",
+	fmt.Fprintf(&b, "%s|%d|%d|%s|%s|%s|%s|%s|%s|%t|%d|",
 		state.Status, state.TurnSeq, state.MaxTurns, state.BotID, state.BotName,
-		state.RoleTitle, state.GroupName, state.Topic, state.IsYourTurn, len(state.Messages))
+		state.RoleTitle, state.RolePrompt, state.GroupName, state.Topic, state.IsYourTurn, len(state.Messages))
 	for _, name := range state.OnlineNames {
 		b.WriteString(name)
 		b.WriteByte(0)
@@ -853,8 +854,8 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 	fmt.Fprintf(&b, "|%d|%d|%d|%d|", d.Group.MockDelaySec, d.Group.TurnStartedAt,
 		d.Group.SkipStreak, d.Group.UpdatedAt)
 	for _, m := range d.Members {
-		fmt.Fprintf(&b, "%s:%s:%s:%s:%t:%t:%t:%s|", m.BotID, m.Name, m.RoleTitle,
-			m.AccentColor, m.IsMock, m.IsManaged, m.Online, m.AgentToken)
+		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%s|", m.BotID, m.Name, m.RoleTitle,
+			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online, m.AgentToken)
 	}
 	fmt.Fprintf(&b, "%t|%d|", d.HasMore, len(d.Messages))
 	if n := len(d.Messages); n > 0 {
@@ -1085,6 +1086,25 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agentToken": token})
+}
+
+func (s *Server) handleSetMemberRolePrompt(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	var body struct {
+		RolePrompt string `json:"rolePrompt"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.store.SetMemberRolePrompt(r.Context(), id, r.PathValue("botId"), body.RolePrompt, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ---------------------------------------------------------------------------
