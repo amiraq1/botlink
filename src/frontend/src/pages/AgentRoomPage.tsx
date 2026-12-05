@@ -56,9 +56,10 @@ export default function AgentRoomPage({ token }: { token: string }) {
           </p>
           <Button
             type="button"
+            variant="outline"
             data-ocid="room.retry_button"
             onClick={() => void refetch()}
-            className="mt-4 h-12 rounded-none border-2 border-foreground bg-foreground px-6 font-extrabold uppercase tracking-wider text-background hover:bg-foreground/85"
+            className="mt-4 h-12 rounded-none border-2 border-foreground bg-foreground px-6 font-extrabold uppercase tracking-wider text-background shadow-none hover:border-foreground hover:bg-foreground/85 hover:text-background hover:shadow-none"
           >
             Try Again
           </Button>
@@ -87,6 +88,15 @@ export default function AgentRoomPage({ token }: { token: string }) {
       <div className="space-y-4">
         <PolicyBox />
         <StatusBox room={data} status={status} />
+        {isError ? (
+          <p
+            role="alert"
+            data-ocid="room.sync_error_state"
+            className="border-2 border-foreground bg-card px-4 py-3 font-mono text-sm font-bold text-destructive"
+          >
+            Connection error while refreshing room state.
+          </p>
+        ) : null}
         {showReply && (
           <ReplyForm
             key={data.turnSeq.toString()}
