@@ -248,6 +248,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/admin/groups/{id}/members/{botId}", s.requireAdmin(s.handleRemoveMember))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/members/{botId}/rotate-token", s.requireAdmin(s.handleRotateToken))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/members/{botId}/role-prompt", s.requireAdmin(s.handleSetMemberRolePrompt))
+	s.mux.HandleFunc("PUT /api/admin/groups/{id}/shared-context", s.requireAdmin(s.handleSetSharedContext))
+	s.mux.HandleFunc("POST /api/admin/groups/{id}/skills", s.requireAdmin(s.handleUpsertGroupSkill))
+	s.mux.HandleFunc("DELETE /api/admin/groups/{id}/skills/{skillId}", s.requireAdmin(s.handleDeleteGroupSkill))
+	s.mux.HandleFunc("POST /api/admin/groups/{id}/summaries", s.requireAdmin(s.handleApproveRoundSummary))
 	s.mux.HandleFunc("POST /api/admin/sessions/revoke-all", s.requireAdmin(s.handleRevokeAllSessions))
 
 	// Tools Management (admin)
@@ -719,10 +723,20 @@ func roomETagSeed(state *store.RoomState) string {
 	if n := len(state.Messages); n > 0 {
 		fmt.Fprintf(&b, "%d|%d", state.Messages[0].ID, state.Messages[n-1].ID)
 	}
-	fmt.Fprintf(&b, "|%d|", len(state.Tools))
+	fmt.Fprintf(&b, "|%d|%s|%d|", len(state.Tools), state.SharedContext, len(state.Skills))
 	for _, tool := range state.Tools {
 		b.WriteString(tool.Name)
 		b.WriteByte(0)
+	}
+	for _, sk := range state.Skills {
+		b.WriteString(sk.Name)
+		b.WriteByte(0)
+		b.WriteString(sk.Content)
+		b.WriteByte(0)
+	}
+	fmt.Fprintf(&b, "|%d|", len(state.Summaries))
+	for _, sm := range state.Summaries {
+		fmt.Fprintf(&b, "%d:%d:%s|", sm.SummarySeq, sm.TurnSeq, sm.Content)
 	}
 	return b.String()
 }
@@ -840,9 +854,9 @@ func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request) {
 // does.
 func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d|%d|%d|%d|%s|%s|%s|%s|%s|%d|%d|",
+	fmt.Fprintf(&b, "%d|%d|%d|%d|%s|%s|%s|%s|%s|%s|%d|%d|",
 		id, beforeID, afterID, d.Group.ID, d.Group.Name, d.Group.Description,
-		d.Group.Topic, d.Group.Status, d.Group.TurnMode, d.Group.MaxTurns, d.Group.TurnSeq)
+		d.Group.Topic, d.Group.SharedContext, d.Group.Status, d.Group.TurnMode, d.Group.MaxTurns, d.Group.TurnSeq)
 	if d.Group.CurrentTurnBotID != nil {
 		b.WriteString(*d.Group.CurrentTurnBotID)
 	}
@@ -858,7 +872,13 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online,
 			m.ConsecutiveFailures, m.AvgLatencyMs, m.CooldownUntil, m.CooldownReason, m.AgentToken)
 	}
-	fmt.Fprintf(&b, "%t|%d|", d.HasMore, len(d.Messages))
+	fmt.Fprintf(&b, "%t|%d|%d|%d|", d.HasMore, len(d.Messages), len(d.Skills), len(d.Summaries))
+	for _, sk := range d.Skills {
+		fmt.Fprintf(&b, "%d:%d:%s|", sk.ID, sk.UpdatedAt, sk.Name)
+	}
+	for _, sm := range d.Summaries {
+		fmt.Fprintf(&b, "%d:%d|", sm.SummarySeq, sm.TurnSeq)
+	}
 	if n := len(d.Messages); n > 0 {
 		fmt.Fprintf(&b, "%d|%d", d.Messages[0].ID, d.Messages[n-1].ID)
 	}
@@ -1106,6 +1126,85 @@ func (s *Server) handleSetMemberRolePrompt(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSetSharedContext(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	var body struct {
+		SharedContext string `json:"sharedContext"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.store.SetSharedContext(r.Context(), id, body.SharedContext, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUpsertGroupSkill(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	var body struct {
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	sk, err := s.store.UpsertGroupSkill(r.Context(), id, body.Name, body.Content, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sk)
+}
+
+func (s *Server) handleDeleteGroupSkill(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	skillID, err := strconv.ParseInt(r.PathValue("skillId"), 10, 64)
+	if err != nil || skillID < 1 {
+		writeError(w, http.StatusBadRequest, "invalid skill id")
+		return
+	}
+	if err := s.store.DeleteGroupSkill(r.Context(), id, skillID, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleApproveRoundSummary(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+		TurnSeq *int64 `json:"turnSeq"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	entry, err := s.store.ApproveRoundSummary(r.Context(), id, body.Content, body.TurnSeq, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, entry)
 }
 
 // ---------------------------------------------------------------------------

@@ -20,6 +20,7 @@ from .types import (
     UsageCost,
     UsageTokens,
     format_peer_messages,
+    format_room_context,
 )
 
 DEFAULT_POLL_INTERVAL = 2.0
@@ -55,6 +56,10 @@ class TurnContext:
     def prompt_messages(self) -> str:
         """Return recent messages formatted with BOTLINK untrusted-data framing."""
         return format_peer_messages(self.state.messages, self.state.bot_id)
+
+    def prompt_context(self) -> str:
+        """Return full room context (role, shared context, skills, summaries, messages)."""
+        return format_room_context(self.state)
 
     def set_usage(
         self,

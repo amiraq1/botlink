@@ -558,6 +558,21 @@ func systemPrompt(p *store.AgentRunPrompt) string {
 	if rolePrompt := strings.TrimSpace(p.MemberRolePrompt); rolePrompt != "" {
 		prompt += "\n\nتعليمات الدور الإضافية:\n" + rolePrompt
 	}
+	if shared := strings.TrimSpace(p.Group.SharedContext); shared != "" {
+		prompt += "\n\nالسياق المشترك للغرفة (مرجع عمل):\n" + shared
+	}
+	if len(p.Skills) > 0 {
+		prompt += "\n\nالمهارات المشتركة المرفقة:"
+		for _, sk := range p.Skills {
+			prompt += fmt.Sprintf("\n- %s: %s", sk.Name, sk.Content)
+		}
+	}
+	if len(p.Summaries) > 0 {
+		prompt += "\n\nخلاصات الجولات المعتمدة (ابنِ قراراتك التالية عليها):"
+		for _, sm := range p.Summaries {
+			prompt += fmt.Sprintf("\n%d. [الدور %d] %s", sm.SummarySeq, sm.TurnSeq, sm.Content)
+		}
+	}
 	return prompt
 }
 

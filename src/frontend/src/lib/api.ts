@@ -24,6 +24,12 @@ export enum MessageRole {
   leader = "leader",
 }
 
+export const MAX_SHARED_CONTEXT_CHARS = 4000;
+export const MAX_SKILL_NAME_CHARS = 80;
+export const MAX_SKILL_CONTENT_CHARS = 2000;
+export const MAX_GROUP_SKILLS = 10;
+export const MAX_SUMMARY_CHARS = 2000;
+
 export enum TurnMode {
   auto_round_robin = "auto_round_robin",
   leader_round = "leader_round",
@@ -31,11 +37,35 @@ export enum TurnMode {
   parallel = "parallel",
 }
 
+export interface GroupSkill {
+  id: number;
+  groupId?: GroupId;
+  name: string;
+  content: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface RoomSkill {
+  name: string;
+  content: string;
+}
+
+export interface GroupSummaryEntry {
+  id?: number;
+  groupId?: GroupId;
+  summarySeq: number;
+  turnSeq: number;
+  content: string;
+  createdAt: Timestamp;
+}
+
 export interface Group {
   id: GroupId;
   status: GroupStatus;
   turnMode: TurnMode;
   topic: string;
+  sharedContext?: string;
   turnQueue: Array<BotId>;
   name: string;
   createdAt: Timestamp;
@@ -53,6 +83,8 @@ export interface GroupDetail {
   messages: Array<Message>;
   group: Group;
   hasMore: boolean;
+  skills?: Array<GroupSkill>;
+  summaries?: Array<GroupSummaryEntry>;
 }
 
 export interface GroupSummary {
@@ -127,11 +159,15 @@ export interface ReplyResult {
 export interface RoomState {
   status: GroupStatus;
   topic: string;
+  sharedContext?: string;
+  skills?: Array<RoomSkill>;
+  summaries?: Array<GroupSummaryEntry>;
   isYourTurn: boolean;
   messages: Array<Message>;
   botName: string;
   roleTitle: string;
   rolePrompt?: string;
+  turnMode?: string;
   onlineNames: Array<string>;
   turnSeq: number;
   botId: string;
@@ -352,6 +388,48 @@ export async function setMemberRolePrompt(
 ): Promise<void> {
   await post(`/api/admin/groups/${groupId}/members/${botId}/role-prompt`, {
     rolePrompt,
+  });
+}
+
+export async function setSharedContext(
+  groupId: GroupId,
+  sharedContext: string,
+): Promise<void> {
+  await request<{ ok: boolean }>(`/api/admin/groups/${groupId}/shared-context`, {
+    method: "PUT",
+    body: JSON.stringify({ sharedContext }),
+  });
+}
+
+export async function upsertGroupSkill(
+  groupId: GroupId,
+  name: string,
+  content: string,
+): Promise<GroupSkill> {
+  return post<GroupSkill>(`/api/admin/groups/${groupId}/skills`, {
+    name,
+    content,
+  });
+}
+
+export async function deleteGroupSkill(
+  groupId: GroupId,
+  skillId: number,
+): Promise<void> {
+  await request<{ ok: boolean }>(
+    `/api/admin/groups/${groupId}/skills/${skillId}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function approveRoundSummary(
+  groupId: GroupId,
+  content: string,
+  turnSeq?: number,
+): Promise<GroupSummaryEntry> {
+  return post<GroupSummaryEntry>(`/api/admin/groups/${groupId}/summaries`, {
+    content,
+    ...(turnSeq === undefined ? {} : { turnSeq }),
   });
 }
 

@@ -2,7 +2,9 @@ import {
   type CreateGroupInput,
   type GroupDetail,
   type GroupId,
+  type GroupSkill,
   type GroupSummary,
+  type GroupSummaryEntry,
   type MemberInput,
   type MemberTool,
   type Tool,
@@ -10,8 +12,10 @@ import {
   type ToolInput,
   type TurnMode,
   addMember as apiAddMember,
+  approveRoundSummary as apiApproveRoundSummary,
   createGroup as apiCreateGroup,
   createTool as apiCreateTool,
+  deleteGroupSkill as apiDeleteGroupSkill,
   deleteTool as apiDeleteTool,
   enableTool as apiEnableTool,
   getGroupDetail as apiGetGroupDetail,
@@ -28,11 +32,13 @@ import {
   setMaxTurns as apiSetMaxTurns,
   setMemberRolePrompt as apiSetMemberRolePrompt,
   setMemberTool as apiSetMemberTool,
+  setSharedContext as apiSetSharedContext,
   setTurnMode as apiSetTurnMode,
   skipCurrentTurn as apiSkipCurrentTurn,
   stopGroup as apiStopGroup,
   testTool as apiTestTool,
   updateTool as apiUpdateTool,
+  upsertGroupSkill as apiUpsertGroupSkill,
   checkAuth,
   rotateMemberToken,
 } from "@/lib/api";
@@ -360,6 +366,61 @@ export function useSetMemberRolePrompt() {
   >({
     mutationFn: ({ groupId, botId, rolePrompt }) =>
       apiSetMemberRolePrompt(groupId, botId, rolePrompt),
+    onSuccess: (_data, { groupId }) => {
+      refresh(groupId);
+    },
+  });
+}
+
+export function useSetSharedContext() {
+  const refresh = useRefreshGroups();
+  return useMutation<
+    void,
+    Error,
+    { groupId: GroupId; sharedContext: string }
+  >({
+    mutationFn: ({ groupId, sharedContext }) =>
+      apiSetSharedContext(groupId, sharedContext),
+    onSuccess: (_data, { groupId }) => {
+      refresh(groupId);
+    },
+  });
+}
+
+export function useUpsertGroupSkill() {
+  const refresh = useRefreshGroups();
+  return useMutation<
+    GroupSkill,
+    Error,
+    { groupId: GroupId; name: string; content: string }
+  >({
+    mutationFn: ({ groupId, name, content }) =>
+      apiUpsertGroupSkill(groupId, name, content),
+    onSuccess: (_data, { groupId }) => {
+      refresh(groupId);
+    },
+  });
+}
+
+export function useDeleteGroupSkill() {
+  const refresh = useRefreshGroups();
+  return useMutation<void, Error, { groupId: GroupId; skillId: number }>({
+    mutationFn: ({ groupId, skillId }) => apiDeleteGroupSkill(groupId, skillId),
+    onSuccess: (_data, { groupId }) => {
+      refresh(groupId);
+    },
+  });
+}
+
+export function useApproveRoundSummary() {
+  const refresh = useRefreshGroups();
+  return useMutation<
+    GroupSummaryEntry,
+    Error,
+    { groupId: GroupId; content: string; turnSeq?: number }
+  >({
+    mutationFn: ({ groupId, content, turnSeq }) =>
+      apiApproveRoundSummary(groupId, content, turnSeq),
     onSuccess: (_data, { groupId }) => {
       refresh(groupId);
     },

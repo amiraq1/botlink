@@ -1,13 +1,44 @@
 import type { GroupControls } from "@/components/chat/useGroupControls";
-import { useSetMaxTurns, useSetTurnMode } from "@/hooks/useAdminQueries";
-import { type Group, type GroupDetail, TurnMode } from "@/lib/api";
+import {
+  useApproveRoundSummary,
+  useDeleteGroupSkill,
+  useSetMaxTurns,
+  useSetSharedContext,
+  useSetTurnMode,
+  useUpsertGroupSkill,
+} from "@/hooks/useAdminQueries";
+import {
+  type Group,
+  type GroupDetail,
+  MAX_GROUP_SKILLS,
+  MAX_SHARED_CONTEXT_CHARS,
+  MAX_SKILL_CONTENT_CHARS,
+  MAX_SKILL_NAME_CHARS,
+  MAX_SUMMARY_CHARS,
+  TurnMode,
+} from "@/lib/api";
 import {
   buildMarkdownFilename,
   formatConversationMarkdown,
 } from "@/lib/chatOps";
-import { bigintToNumber, formatNumberAr, numberToBigint } from "@/lib/convert";
+import {
+  bigintToNumber,
+  formatClockAr,
+  formatNumberAr,
+  numberToBigint,
+} from "@/lib/convert";
 import { cn } from "@/lib/utils";
-import { Download, Pause, Play, Power } from "lucide-react";
+import {
+  BookOpen,
+  CheckCircle2,
+  Download,
+  Pause,
+  Play,
+  Plus,
+  Power,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import {
   type FormEvent,
   type ReactNode,
@@ -272,6 +303,331 @@ export function ExportSection({ detail }: { detail: GroupDetail }) {
           تم تجهيز ملف Markdown وتنزيله ✓
         </output>
       ) : null}
+    </Section>
+  );
+}
+
+export function SharedContextSection({ group }: { group: Group }) {
+  const [text, setText] = useState(() => group.sharedContext ?? "");
+  const [saved, setSaved] = useState(false);
+  const save = useSetSharedContext();
+
+  useEffect(() => {
+    setText(group.sharedContext ?? "");
+  }, [group.sharedContext]);
+
+  const charCount = Array.from(text.trim()).length;
+  const tooLong = charCount > MAX_SHARED_CONTEXT_CHARS;
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (tooLong) return;
+    setSaved(false);
+    save.mutate(
+      { groupId: group.id, sharedContext: text },
+      { onSuccess: () => setSaved(true) },
+    );
+  };
+
+  return (
+    <Section title="السياق المشترك للغرفة">
+      <form onSubmit={handleSubmit} className="space-y-2">
+        <textarea
+          rows={3}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setSaved(false);
+          }}
+          placeholder="معلومات مرجعية أو قيود عمل مشتركة تصل إلى جميع البوتات في كل دور..."
+          aria-label="السياق المشترك للغرفة"
+          data-ocid="groupinfo.shared_context_input"
+          className="admin-input min-h-20 w-full min-w-0 px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={cn(
+              "text-2xs tabular",
+              tooLong ? "font-semibold text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {formatNumberAr(charCount)} / {formatNumberAr(MAX_SHARED_CONTEXT_CHARS)}
+          </span>
+          <button
+            type="submit"
+            data-ocid="groupinfo.shared_context_save_button"
+            disabled={tooLong || save.isPending}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary px-5 text-sm font-bold text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+          >
+            <BookOpen aria-hidden="true" className="size-4" />
+            حفظ السياق
+          </button>
+        </div>
+        {tooLong ? (
+          <p role="alert" className="text-xs text-destructive">
+            تجاوز السياق المشترك الحد الأقصى (
+            {formatNumberAr(MAX_SHARED_CONTEXT_CHARS)} حرفاً).
+          </p>
+        ) : null}
+        {save.isError ? (
+          <p
+            role="alert"
+            data-ocid="groupinfo.shared_context_error_state"
+            className="text-xs text-destructive"
+          >
+            {save.error.message || "تعذر حفظ السياق المشترك."}
+          </p>
+        ) : null}
+        {saved ? (
+          <output
+            data-ocid="groupinfo.shared_context_success_state"
+            className="block text-xs text-success"
+          >
+            تم حفظ السياق المشترك ✓
+          </output>
+        ) : null}
+      </form>
+    </Section>
+  );
+}
+
+export function SkillsSection({ detail }: { detail: GroupDetail }) {
+  const skills = detail.skills ?? [];
+  const [name, setName] = useState("");
+  const [content, setContent] = useState("");
+  const upsert = useUpsertGroupSkill();
+  const remove = useDeleteGroupSkill();
+
+  const nameLen = Array.from(name.trim()).length;
+  const contentLen = Array.from(content.trim()).length;
+  const nameTooLong = nameLen > MAX_SKILL_NAME_CHARS;
+  const contentTooLong = contentLen > MAX_SKILL_CONTENT_CHARS;
+  const isUpdate = skills.some((s) => s.name === name.trim());
+  const atCap = !isUpdate && skills.length >= MAX_GROUP_SKILLS;
+  const valid =
+    nameLen > 0 && contentLen > 0 && !nameTooLong && !contentTooLong && !atCap;
+
+  const handleAdd = (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid) return;
+    upsert.mutate(
+      { groupId: detail.group.id, name, content },
+      {
+        onSuccess: () => {
+          setName("");
+          setContent("");
+        },
+      },
+    );
+  };
+
+  return (
+    <Section title={`المهارات المشتركة (${formatNumberAr(skills.length)})`}>
+      {skills.length > 0 ? (
+        <ul data-ocid="groupinfo.skills_list" className="space-y-2">
+          {skills.map((sk) => (
+            <li
+              key={sk.id}
+              data-ocid={`groupinfo.skill.${sk.id}`}
+              className="flex items-start justify-between gap-2 rounded-xl border border-border-subtle bg-surface/50 p-3"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                  <Sparkles aria-hidden="true" className="size-3.5 text-primary" />
+                  <bdi className="truncate">{sk.name}</bdi>
+                </p>
+                <p className="whitespace-pre-wrap break-words text-2xs leading-relaxed text-foreground-secondary">
+                  <bdi>{sk.content}</bdi>
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={`حذف المهارة ${sk.name}`}
+                data-ocid={`groupinfo.delete_skill_button.${sk.id}`}
+                disabled={remove.isPending}
+                onClick={() =>
+                  remove.mutate({ groupId: detail.group.id, skillId: sk.id })
+                }
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+              >
+                <Trash2 aria-hidden="true" className="size-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-2xs text-muted-foreground">
+          لا توجد مهارات مرفقة بعد.
+        </p>
+      )}
+
+      <form onSubmit={handleAdd} className="space-y-2 pt-1">
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="اسم المهارة (مثلاً: أسلوب التحليل)"
+          aria-label="اسم المهارة"
+          data-ocid="groupinfo.skill_name_input"
+          className="admin-input min-h-11 w-full min-w-0 px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        />
+        <textarea
+          rows={2}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder="نص وتعليمات المهارة المشتركة..."
+          aria-label="نص المهارة"
+          data-ocid="groupinfo.skill_content_input"
+          className="admin-input min-h-16 w-full min-w-0 px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={cn(
+              "text-2xs tabular",
+              nameTooLong || contentTooLong
+                ? "font-semibold text-destructive"
+                : "text-muted-foreground",
+            )}
+          >
+            الاسم {formatNumberAr(nameLen)}/{formatNumberAr(MAX_SKILL_NAME_CHARS)} · النص{" "}
+            {formatNumberAr(contentLen)}/{formatNumberAr(MAX_SKILL_CONTENT_CHARS)}
+          </span>
+          <button
+            type="submit"
+            data-ocid="groupinfo.skill_add_button"
+            disabled={!valid || upsert.isPending}
+            className={cn(CTRL, "border-primary/40 bg-primary/15 text-foreground hover:bg-primary/25")}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            {isUpdate ? "تحديث المهارة" : "إضافة مهارة"}
+          </button>
+        </div>
+        {atCap ? (
+          <p role="alert" className="text-xs text-destructive">
+            بلغت المجموعة الحد الأقصى للمهارات ({formatNumberAr(MAX_GROUP_SKILLS)}).
+          </p>
+        ) : null}
+        {upsert.isError ? (
+          <p role="alert" className="text-xs text-destructive">
+            {upsert.error.message || "تعذر حفظ المهارة."}
+          </p>
+        ) : null}
+      </form>
+    </Section>
+  );
+}
+
+export function RoundSummariesSection({ detail }: { detail: GroupDetail }) {
+  const summaries = detail.summaries ?? [];
+  const [content, setContent] = useState("");
+  const [savedSeq, setSavedSeq] = useState<number | null>(null);
+  const approve = useApproveRoundSummary();
+
+  const len = Array.from(content.trim()).length;
+  const tooLong = len > MAX_SUMMARY_CHARS;
+  const valid = len > 0 && !tooLong;
+
+  const handleApprove = (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid) return;
+    setSavedSeq(null);
+    approve.mutate(
+      { groupId: detail.group.id, content },
+      {
+        onSuccess: (entry) => {
+          setContent("");
+          setSavedSeq(entry.summarySeq);
+        },
+      },
+    );
+  };
+
+  return (
+    <Section title={`خلاصات الجولات المعتمدة (${formatNumberAr(summaries.length)})`}>
+      <form onSubmit={handleApprove} className="space-y-2">
+        <textarea
+          rows={3}
+          value={content}
+          onChange={(e) => {
+            setContent(e.target.value);
+            setSavedSeq(null);
+          }}
+          placeholder="اكتب القرار أو الخلاصة المعتمدة لهذه الجولة لتُحقن في الأدوار التالية..."
+          aria-label="نص خلاصة الجولة"
+          data-ocid="groupinfo.summary_input"
+          className="admin-input min-h-20 w-full min-w-0 px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={cn(
+              "text-2xs tabular",
+              tooLong ? "font-semibold text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {formatNumberAr(len)} / {formatNumberAr(MAX_SUMMARY_CHARS)}
+          </span>
+          <button
+            type="submit"
+            data-ocid="groupinfo.approve_summary_button"
+            disabled={!valid || approve.isPending}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary px-5 text-sm font-bold text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+          >
+            <CheckCircle2 aria-hidden="true" className="size-4" />
+            اعتماد خلاصة الجولة
+          </button>
+        </div>
+        {tooLong ? (
+          <p role="alert" className="text-xs text-destructive">
+            تجاوزت الخلاصة الحد الأقصى ({formatNumberAr(MAX_SUMMARY_CHARS)} حرفاً).
+          </p>
+        ) : null}
+        {approve.isError ? (
+          <p
+            role="alert"
+            data-ocid="groupinfo.summary_error_state"
+            className="text-xs text-destructive"
+          >
+            {approve.error.message || "تعذر اعتماد خلاصة الجولة."}
+          </p>
+        ) : null}
+        {savedSeq !== null ? (
+          <output
+            data-ocid="groupinfo.summary_success_state"
+            className="block text-xs text-success"
+          >
+            تم اعتماد الخلاصة #{formatNumberAr(savedSeq)} ✓
+          </output>
+        ) : null}
+      </form>
+
+      {summaries.length > 0 ? (
+        <ol data-ocid="groupinfo.summaries_list" className="space-y-2 pt-1">
+          {summaries.map((sm) => (
+            <li
+              key={sm.summarySeq}
+              data-ocid={`groupinfo.summary.${sm.summarySeq}`}
+              className="rounded-xl border border-border-subtle bg-surface/50 p-3"
+            >
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground tabular">
+                <span className="font-bold text-foreground">
+                  خلاصة #{formatNumberAr(sm.summarySeq)} · الدور{" "}
+                  {formatNumberAr(sm.turnSeq)}
+                </span>
+                {sm.createdAt > 0 ? (
+                  <time>{formatClockAr(sm.createdAt)}</time>
+                ) : null}
+              </div>
+              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground-secondary">
+                <bdi>{sm.content}</bdi>
+              </p>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-2xs text-muted-foreground">
+          لم تُعتمد أي خلاصة جولة بعد.
+        </p>
+      )}
     </Section>
   );
 }

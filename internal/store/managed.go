@@ -1347,6 +1347,8 @@ type AgentRunPrompt struct {
 	Group            Group
 	Agent            ManagedAgent
 	MemberRolePrompt string
+	Skills           []RoomSkill
+	Summaries        []GroupSummaryEntry
 	Price            *ModelPrice
 	Messages         []Message
 }
@@ -1387,6 +1389,15 @@ func (s *Store) LoadAgentRunPrompt(ctx context.Context, runID, maxMessages int64
 		"SELECT role_prompt FROM bot_members WHERE group_id = ? AND bot_id = ?",
 		run.GroupID, run.BotID).Scan(&memberRolePrompt); err == nil {
 		out.MemberRolePrompt = memberRolePrompt
+	}
+	if rawSkills, err := loadGroupSkills(ctx, s.ro, run.GroupID); err == nil && len(rawSkills) > 0 {
+		out.Skills = make([]RoomSkill, len(rawSkills))
+		for i, sk := range rawSkills {
+			out.Skills[i] = RoomSkill{Name: sk.Name, Content: sk.Content}
+		}
+	}
+	if rawSummaries, err := loadGroupSummaries(ctx, s.ro, run.GroupID); err == nil && len(rawSummaries) > 0 {
+		out.Summaries = rawSummaries
 	}
 	// Price the model frozen on the run row: an admin may have changed the
 	// agent's model after this attempt was created.

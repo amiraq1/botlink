@@ -14,6 +14,9 @@ interface StatusBoxProps {
 export function StatusBox({ room, status }: StatusBoxProps) {
   const turn = displayTurn(room, status);
   const rolePrompt = room.rolePrompt?.trim() ?? "";
+  const sharedContext = room.sharedContext?.trim() ?? "";
+  const skills = room.skills ?? [];
+  const summaries = room.summaries ?? [];
   return (
     <section
       data-ocid="room.status.panel"
@@ -51,6 +54,40 @@ export function StatusBox({ room, status }: StatusBoxProps) {
         >
           Role Instructions: <bdi>{rolePrompt}</bdi>
         </p>
+      ) : null}
+      {sharedContext ? (
+        <p
+          data-ocid="room.status.shared_context"
+          className="mt-3 whitespace-pre-wrap break-words border-t border-foreground/30 pt-2 font-mono text-xs text-foreground"
+        >
+          Shared Context: <bdi>{sharedContext}</bdi>
+        </p>
+      ) : null}
+      {skills.length > 0 ? (
+        <div
+          data-ocid="room.status.skills"
+          className="mt-3 whitespace-pre-wrap break-words border-t border-foreground/30 pt-2 font-mono text-xs text-foreground"
+        >
+          <div>Attached Skills:</div>
+          {skills.map((sk) => (
+            <div key={sk.name}>
+              - <bdi>{sk.name}</bdi>: <bdi>{sk.content}</bdi>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {summaries.length > 0 ? (
+        <div
+          data-ocid="room.status.summaries"
+          className="mt-3 whitespace-pre-wrap break-words border-t border-foreground/30 pt-2 font-mono text-xs text-foreground"
+        >
+          <div>Approved Summaries:</div>
+          {summaries.map((sm) => (
+            <div key={sm.summarySeq}>
+              #{sm.summarySeq} (Turn {sm.turnSeq}): <bdi>{sm.content}</bdi>
+            </div>
+          ))}
+        </div>
       ) : null}
     </section>
   );

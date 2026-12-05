@@ -782,6 +782,14 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 	if err != nil {
 		return nil, err
 	}
+	skills, err := loadGroupSkills(ctx, s.ro, id)
+	if err != nil {
+		return nil, err
+	}
+	summaries, err := loadGroupSummaries(ctx, s.ro, id)
+	if err != nil {
+		return nil, err
+	}
 	s.markPresenceOnline(id, ms, nowMs)
 	members := make([]Member, len(ms))
 	for i, m := range ms {
@@ -790,6 +798,7 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 	return &GroupDetail{
 		Group: *g, Members: members, Messages: msgs,
 		HasMore: len(msgs) >= int(limit),
+		Skills:  skills, Summaries: summaries,
 	}, nil
 }
 
@@ -1511,12 +1520,215 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 	if err != nil {
 		return nil, err
 	}
+	rawSkills, err := loadGroupSkills(ctx, s.ro, m.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	var roomSkills []RoomSkill
+	if len(rawSkills) > 0 {
+		roomSkills = make([]RoomSkill, len(rawSkills))
+		for i, sk := range rawSkills {
+			roomSkills[i] = RoomSkill{Name: sk.Name, Content: sk.Content}
+		}
+	}
+	rawSummaries, err := loadGroupSummaries(ctx, s.ro, m.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	var roomSummaries []GroupSummaryEntry
+	if len(rawSummaries) > 0 {
+		roomSummaries = make([]GroupSummaryEntry, len(rawSummaries))
+		for i, sm := range rawSummaries {
+			roomSummaries[i] = GroupSummaryEntry{
+				SummarySeq: sm.SummarySeq,
+				TurnSeq:    sm.TurnSeq,
+				Content:    sm.Content,
+				CreatedAt:  sm.CreatedAt,
+			}
+		}
+	}
 	return &RoomState{
 		Status: g.Status, BotID: m.BotID, BotName: m.Name, RoleTitle: m.RoleTitle,
 		RolePrompt: m.RolePrompt, GroupName: g.Name, TurnMode: g.TurnMode,
 		OnlineNames: onlineNames, TurnSeq: g.TurnSeq, MaxTurns: g.MaxTurns,
-		Topic: g.Topic, IsYourTurn: yourTurn, Messages: msgs, Tools: memberTools,
+		Topic: g.Topic, SharedContext: g.SharedContext, Skills: roomSkills,
+		Summaries: roomSummaries, IsYourTurn: yourTurn, Messages: msgs, Tools: memberTools,
 	}, nil
+}
+
+// SetSharedContext updates the group's shared context after enforcing
+// MaxSharedContextRunes (returning ErrValidation on overflow).
+func (s *Store) SetSharedContext(ctx context.Context, groupID int64, raw string, nowMs int64) error {
+	clean, err := validateRuneBound(raw, "sharedContext", MaxSharedContextRunes, false)
+	if err != nil {
+		return err
+	}
+	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := loadGroup(ctx, conn, groupID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE groups SET shared_context = ?, updated_at = ? WHERE id = ?",
+			clean, nowMs, groupID); err != nil {
+			return err
+		}
+		noteChange(ctx, groupID)
+		return nil
+	})
+}
+
+// UpsertGroupSkill attaches a shared skill (or updates an existing skill with
+// the same name) while enforcing name/content length and MaxGroupSkills caps.
+func (s *Store) UpsertGroupSkill(ctx context.Context, groupID int64, rawName, rawContent string, nowMs int64) (*GroupSkill, error) {
+	name, err := validateRuneBound(rawName, "skill name", MaxSkillNameRunes, true)
+	if err != nil {
+		return nil, err
+	}
+	content, err := validateRuneBound(rawContent, "skill content", MaxSkillContentRunes, true)
+	if err != nil {
+		return nil, err
+	}
+	var out *GroupSkill
+	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := loadGroup(ctx, conn, groupID); err != nil {
+			return err
+		}
+		var existingID int64
+		var createdAt int64
+		err := conn.QueryRowContext(ctx,
+			"SELECT id, created_at FROM group_skills WHERE group_id = ? AND name = ?",
+			groupID, name).Scan(&existingID, &createdAt)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == sql.ErrNoRows {
+			var count int
+			if err := conn.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM group_skills WHERE group_id = ?", groupID).Scan(&count); err != nil {
+				return err
+			}
+			if count >= MaxGroupSkills {
+				return wrapErr(ErrValidation, "Group can have at most 10 shared skills")
+			}
+			res, err := conn.ExecContext(ctx,
+				`INSERT INTO group_skills (group_id, name, content, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?)`,
+				groupID, name, content, nowMs, nowMs)
+			if err != nil {
+				return err
+			}
+			id, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			out = &GroupSkill{
+				ID: id, GroupID: groupID, Name: name, Content: content,
+				CreatedAt: nowMs, UpdatedAt: nowMs,
+			}
+		} else {
+			if _, err := conn.ExecContext(ctx,
+				"UPDATE group_skills SET content = ?, updated_at = ? WHERE id = ?",
+				content, nowMs, existingID); err != nil {
+				return err
+			}
+			out = &GroupSkill{
+				ID: existingID, GroupID: groupID, Name: name, Content: content,
+				CreatedAt: createdAt, UpdatedAt: nowMs,
+			}
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE groups SET updated_at = ? WHERE id = ?", nowMs, groupID); err != nil {
+			return err
+		}
+		noteChange(ctx, groupID)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteGroupSkill detaches one shared skill by id.
+func (s *Store) DeleteGroupSkill(ctx context.Context, groupID, skillID, nowMs int64) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := loadGroup(ctx, conn, groupID); err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx,
+			"DELETE FROM group_skills WHERE group_id = ? AND id = ?", groupID, skillID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return wrapErr(ErrNotFound, "Skill not found")
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE groups SET updated_at = ? WHERE id = ?", nowMs, groupID); err != nil {
+			return err
+		}
+		noteChange(ctx, groupID)
+		return nil
+	})
+}
+
+// ApproveRoundSummary appends a numbered approved round summary to the group
+// log so subsequent bot turns and managed runs build on approved decisions.
+func (s *Store) ApproveRoundSummary(ctx context.Context, groupID int64, rawContent string, turnSeq *int64, nowMs int64) (*GroupSummaryEntry, error) {
+	content, err := validateRuneBound(rawContent, "summary", MaxSummaryRunes, true)
+	if err != nil {
+		return nil, err
+	}
+	var entry *GroupSummaryEntry
+	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		g, err := loadGroup(ctx, conn, groupID)
+		if err != nil {
+			return err
+		}
+		seqTurn := g.TurnSeq
+		if turnSeq != nil && *turnSeq >= 1 {
+			seqTurn = *turnSeq
+		}
+		if seqTurn > g.MaxTurns && g.MaxTurns > 0 {
+			seqTurn = g.MaxTurns
+		}
+		var maxSeq int64
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COALESCE(MAX(summary_seq), 0) FROM group_summaries WHERE group_id = ?",
+			groupID).Scan(&maxSeq); err != nil {
+			return err
+		}
+		nextSeq := maxSeq + 1
+		res, err := conn.ExecContext(ctx,
+			`INSERT INTO group_summaries (group_id, summary_seq, turn_seq, content, created_at)
+			 VALUES (?, ?, ?, ?, ?)`,
+			groupID, nextSeq, seqTurn, content, nowMs)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE groups SET updated_at = ? WHERE id = ?", nowMs, groupID); err != nil {
+			return err
+		}
+		noteChange(ctx, groupID)
+		entry = &GroupSummaryEntry{
+			ID: id, GroupID: groupID, SummarySeq: nextSeq,
+			TurnSeq: seqTurn, Content: content, CreatedAt: nowMs,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entry, nil
 }
 
 // SubmitBotReply is the atomic turnSeq deduplication entry point: stale,

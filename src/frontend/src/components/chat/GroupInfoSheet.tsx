@@ -3,7 +3,10 @@ import {
   ControlsSection,
   ExportSection,
   MaxTurnsSection,
+  RoundSummariesSection,
   Section,
+  SharedContextSection,
+  SkillsSection,
   TurnModeSection,
 } from "@/components/chat/InfoSections";
 import MembersList from "@/components/chat/MembersList";
@@ -50,6 +53,9 @@ export default function GroupInfoSheet({
           <TurnModeSection group={group} />
           <ControlsSection controls={controls} />
           <MaxTurnsSection group={group} />
+          <SharedContextSection group={group} />
+          <SkillsSection detail={detail} />
+          <RoundSummariesSection detail={detail} />
           <ExportSection detail={detail} />
           <Section title="إضافة عضو جديد">
             <AddMemberForm

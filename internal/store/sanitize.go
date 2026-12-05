@@ -25,6 +25,10 @@ var (
 //     as "[http://...]" must not leave a doubled bracket behind.
 //   - Trim and cap at 3000 runes.
 func Sanitize(raw string) string {
+	return strings.TrimSpace(truncateRunes(sanitizeText(raw), 3000))
+}
+
+func sanitizeText(raw string) string {
 	// Pass 1.
 	capacity := len(raw)
 	if capacity > 30000 {
@@ -67,8 +71,7 @@ func Sanitize(raw string) string {
 		i++
 	}
 
-	trimmed := strings.TrimSpace(string(result))
-	return strings.TrimSpace(truncateRunes(trimmed, 3000))
+	return strings.TrimSpace(string(result))
 }
 
 // isStripped reports whether a rune is a control / invisible / bidi-control

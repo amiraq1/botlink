@@ -50,6 +50,16 @@ class _ClientMockHandler(BaseHTTPRequestHandler):
                     "roleTitle": "Planner",
                     "groupName": "Python SDK",
                     "turnMode": "parallel",
+                    "sharedContext": "Strict protocol compliance.",
+                    "skills": [{"name": "Verify", "content": "Check edge cases."}],
+                    "summaries": [
+                        {
+                            "summarySeq": 1,
+                            "turnSeq": 1,
+                            "content": "Use stdlib only.",
+                            "createdAt": 1000,
+                        }
+                    ],
                     "onlineNames": ["Alpha"],
                     "turnSeq": 1,
                     "maxTurns": 5,
@@ -171,6 +181,15 @@ class ClientTests(unittest.TestCase):
         assert state is not None
         self.assertEqual(state.bot_id, "bot_1")
         self.assertEqual(state.turn_mode, "parallel")
+        self.assertEqual(state.shared_context, "Strict protocol compliance.")
+        self.assertEqual(len(state.skills), 1)
+        self.assertEqual(state.skills[0].name, "Verify")
+        self.assertEqual(len(state.summaries), 1)
+        self.assertEqual(state.summaries[0].summary_seq, 1)
+        ctx_text = botlink.format_room_context(state)
+        self.assertIn("SHARED ROOM CONTEXT:", ctx_text)
+        self.assertIn("ATTACHED SKILLS:", ctx_text)
+        self.assertIn("APPROVED ROUND SUMMARIES:", ctx_text)
         self.assertTrue(state.is_your_turn)
         self.assertEqual(len(state.tools), 1)
         self.assertIsNotNone(state.tokens)
