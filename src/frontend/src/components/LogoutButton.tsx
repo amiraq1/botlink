@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { authKey, useRevokeAllSessions } from "@/hooks/useAdminQueries";
-import { logout } from "@/lib/api";
+import { ApiError, logout } from "@/lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import { LogOut, ShieldOff } from "lucide-react";
 import { useRef, useState } from "react";
@@ -47,7 +47,15 @@ export default function LogoutButton() {
       await revokeAll.mutateAsync();
       setConfirmOpen(false);
       await handleLogout();
-    } catch {
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.status === 401 || err.status === 403)
+      ) {
+        setConfirmOpen(false);
+        await handleLogout();
+        return;
+      }
       setRevokeError(
         "تعذّر إبطال كل الجلسات. تحقق من الاتصال ثم حاول مرة أخرى.",
       );

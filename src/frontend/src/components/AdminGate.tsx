@@ -108,7 +108,6 @@ function LoadingPanel({ label }: { label: string }) {
   return (
     <Panel ocid="auth.loading_state" title="لحظة واحدة…">
       <output
-        aria-label={label}
         aria-live="polite"
         className="flex flex-col items-center gap-3 py-2"
       >
