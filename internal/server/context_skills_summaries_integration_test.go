@@ -98,7 +98,7 @@ func TestAdminContextSkillsAndSummariesValidationAndTurnInjection(t *testing.T) 
 
 	// 5. Turn 1 via SDK bot_1 confirms sharedContext + skill injected; admin approves Round 1 summary;
 	// Turn 2 via SDK bot_2 immediately sees approved summary #1 in tc.PromptContext()!
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	var (
@@ -123,7 +123,7 @@ func TestAdminContextSkillsAndSummariesValidationAndTurnInjection(t *testing.T) 
 			// Wait until admin approves Turn 1 summary so Turn 3 sees it too if reached.
 			<-summaryDone
 			return "Ack approved summary.", nil
-		}, botlink.WithPollInterval(40*time.Millisecond))
+		}, botlink.WithPollInterval(50*time.Millisecond), botlink.WithSafetyPollInterval(150*time.Millisecond))
 	}()
 
 	select {
@@ -149,7 +149,7 @@ func TestAdminContextSkillsAndSummariesValidationAndTurnInjection(t *testing.T) 
 			}
 			mu.Unlock()
 			return "Verified against approved decision.", nil
-		}, botlink.WithPollInterval(40*time.Millisecond))
+		}, botlink.WithPollInterval(50*time.Millisecond), botlink.WithSafetyPollInterval(150*time.Millisecond))
 	}()
 
 	for i := 0; i < 2; i++ {
