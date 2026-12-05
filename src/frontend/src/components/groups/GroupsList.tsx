@@ -2,9 +2,20 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useGroups } from "@/hooks/useAdminQueries";
+import { GroupStatus, type GroupSummary } from "@/lib/api";
 import { formatNumberAr } from "@/lib/convert";
-import { AlertCircle, MessagesSquare, Plus, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { cn } from "@/lib/utils";
+import {
+  AlertCircle,
+  ArrowUpDown,
+  MessagesSquare,
+  Plus,
+  RefreshCw,
+  Search,
+  SearchX,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import GroupCard from "./GroupCard";
 
 const SKELETON_IDS = [
@@ -14,14 +25,118 @@ const SKELETON_IDS = [
   "group-skeleton-d",
 ];
 
+type StatusFilter = "all" | GroupStatus;
+
+const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
+  { value: "all", label: "الكل" },
+  { value: GroupStatus.running, label: "نشطة" },
+  { value: GroupStatus.waiting_for_leader, label: "بانتظار القائد" },
+  { value: GroupStatus.paused, label: "متوقفة مؤقتاً" },
+  { value: GroupStatus.completed, label: "مكتملة" },
+  { value: GroupStatus.stopped, label: "متوقفة" },
+];
+
+/**
+ * Deterministic order: last activity desc, then createdAt desc, then id desc.
+ */
+function compareGroupsDeterministic(a: GroupSummary, b: GroupSummary): number {
+  const aActivity = a.updatedAt || 0;
+  const bActivity = b.updatedAt || 0;
+  if (bActivity !== aActivity) return bActivity - aActivity;
+
+  const aCreated = a.createdAt || 0;
+  const bCreated = b.createdAt || 0;
+  if (bCreated !== aCreated) return bCreated - aCreated;
+
+  return b.id - a.id;
+}
+
 export default function GroupsList() {
   const { data, isLoading, isError, refetch } = useGroups();
   const [manualRetry, setManualRetry] = useState(false);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  // Keep a stable display order once the user starts viewing the list so
+  // background polls update card metrics in place without sudden row jumps.
+  const [pinnedOrder, setPinnedOrder] = useState<number[] | null>(null);
+  const needsResyncRef = useRef(false);
+
+  const deterministicSorted = useMemo(() => {
+    if (!data) return [];
+    return [...data].sort(compareGroupsDeterministic);
+  }, [data]);
+
+  const deterministicIds = useMemo(
+    () => deterministicSorted.map((g) => g.id),
+    [deterministicSorted],
+  );
+
+  useEffect(() => {
+    if (!data) return;
+    if (pinnedOrder === null || needsResyncRef.current) {
+      needsResyncRef.current = false;
+      setPinnedOrder(deterministicIds);
+    }
+  }, [data, deterministicIds, pinnedOrder]);
+
+  const orderedGroups = useMemo(() => {
+    if (deterministicSorted.length === 0) return [];
+    if (!pinnedOrder) return deterministicSorted;
+    const byId = new Map(deterministicSorted.map((g) => [g.id, g]));
+    const pinnedSet = new Set(pinnedOrder);
+    const result: GroupSummary[] = [];
+    // Newly created groups appear deterministically first; existing rows hold
+    // their relative positions until the admin refreshes or applies the sort.
+    for (const g of deterministicSorted) {
+      if (!pinnedSet.has(g.id)) result.push(g);
+    }
+    for (const id of pinnedOrder) {
+      const item = byId.get(id);
+      if (item) result.push(item);
+    }
+    return result;
+  }, [deterministicSorted, pinnedOrder]);
+
+  const orderDrifted = useMemo(() => {
+    if (!pinnedOrder || orderedGroups.length !== deterministicSorted.length) {
+      return false;
+    }
+    return orderedGroups.some(
+      (g, idx) => deterministicSorted[idx]?.id !== g.id,
+    );
+  }, [deterministicSorted, orderedGroups, pinnedOrder]);
+
+  const query = search.trim().toLowerCase();
+  const hasActiveFilter = query.length > 0 || statusFilter !== "all";
+
+  const filteredGroups = useMemo(() => {
+    return orderedGroups.filter((group) => {
+      if (statusFilter !== "all" && group.status !== statusFilter) return false;
+      if (query.length > 0) {
+        const matchesName = group.name.toLowerCase().includes(query);
+        const matchesId =
+          `#${group.id}`.includes(query) || String(group.id) === query;
+        if (!matchesName && !matchesId) return false;
+      }
+      return true;
+    });
+  }, [orderedGroups, query, statusFilter]);
 
   const handleRetry = () => {
     if (manualRetry) return;
+    needsResyncRef.current = true;
     setManualRetry(true);
     void refetch().finally(() => setManualRetry(false));
+  };
+
+  const applyLatestOrder = () => {
+    setPinnedOrder(deterministicIds);
+  };
+
+  const clearFilters = () => {
+    setSearch("");
+    setStatusFilter("all");
   };
 
   return (
@@ -29,7 +144,7 @@ export default function GroupsList() {
       aria-labelledby="groups-list-title"
       className="flex flex-col gap-4"
     >
-      <div className="flex items-end justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2
             id="groups-list-title"
@@ -56,6 +171,67 @@ export default function GroupsList() {
           </a>
         </Button>
       </div>
+
+      {data && data.length > 0 ? (
+        <div
+          data-ocid="groups.filters_bar"
+          className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-surface/50 p-3"
+        >
+          <div className="relative">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 start-3 my-auto size-4 text-muted-foreground"
+            />
+            <input
+              type="text"
+              inputMode="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              data-ocid="groups.search_input"
+              aria-label="ابحث باسم المجموعة"
+              placeholder="ابحث باسم المجموعة أو #المعرّف…"
+              className="admin-input h-10 w-full ps-9 pe-9 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            />
+            {search.length > 0 ? (
+              <button
+                type="button"
+                data-ocid="groups.search_clear_button"
+                aria-label="مسح البحث"
+                onClick={() => setSearch("")}
+                className="absolute inset-y-0 end-1.5 my-auto flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+          <fieldset
+            data-ocid="groups.status_filter"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <legend className="sr-only">تصفية حسب الحالة</legend>
+            {STATUS_FILTERS.map((opt) => {
+              const selected = statusFilter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={selected}
+                  data-ocid={`groups.filter.${opt.value}`}
+                  onClick={() => setStatusFilter(opt.value)}
+                  className={cn(
+                    "inline-flex min-h-8 items-center rounded-full border px-3 text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                    selected
+                      ? "border-primary/60 bg-primary/15 text-primary"
+                      : "border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground",
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </fieldset>
+        </div>
+      ) : null}
 
       {isLoading ? (
         <ul
@@ -102,13 +278,13 @@ export default function GroupsList() {
           ocid="groups.empty_state"
           icon={<MessagesSquare />}
           title="لا توجد مجموعات بعد"
-          description="أنشئ مجموعتك الأولى، أضف من ٢ إلى ١٠ بوتات، وابدأ أول محادثة جماعية."
+          description="أنشئ مجموعتك الأولى من بطاقة الإنشاء المجاورة، أضف من ٢ إلى ١٠ بوتات، وابدأ أول محادثة جماعية."
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Button asChild>
                 <a href="#create-group" data-ocid="groups.empty_create_button">
                   <Plus aria-hidden="true" className="size-4" />
-                  إنشاء مجموعة
+                  إنشاء أول مجموعة
                 </a>
               </Button>
               <Button
@@ -154,18 +330,60 @@ export default function GroupsList() {
               </Button>
             </div>
           ) : null}
-          <ul
-            data-ocid="groups.list"
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-2"
-          >
-            {data.map((group, index) => (
-              <GroupCard
-                key={group.id.toString()}
-                group={group}
-                position={index + 1}
-              />
-            ))}
-          </ul>
+
+          {orderDrifted ? (
+            <div
+              data-ocid="groups.reorder_banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-xs text-foreground"
+            >
+              <span>تغيّر نشاط بعض المجموعات في الخلفية.</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-ocid="groups.apply_sort_button"
+                onClick={applyLatestOrder}
+              >
+                <ArrowUpDown aria-hidden="true" className="size-3.5" />
+                تحديث الترتيب
+              </Button>
+            </div>
+          ) : null}
+
+          {filteredGroups.length === 0 ? (
+            <EmptyState
+              ocid="groups.no_results_state"
+              icon={<SearchX />}
+              title="لا نتائج مطابقة"
+              description="لا توجد مجموعة تطابق بحثك أو الفلتر المحدد."
+              action={
+                hasActiveFilter ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    data-ocid="groups.clear_filter_button"
+                    onClick={clearFilters}
+                  >
+                    <X aria-hidden="true" className="size-4" />
+                    مسح الفلتر
+                  </Button>
+                ) : null
+              }
+            />
+          ) : (
+            <ul
+              data-ocid="groups.list"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-2"
+            >
+              {filteredGroups.map((group, index) => (
+                <GroupCard
+                  key={group.id.toString()}
+                  group={group}
+                  position={index + 1}
+                />
+              ))}
+            </ul>
+          )}
         </div>
       )}
     </section>

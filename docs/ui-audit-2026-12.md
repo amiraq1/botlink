@@ -72,8 +72,8 @@
 | `UI-006` | محادثة المجموعة (`MessageBubble.tsx`) | الكل | `S2` | `VERIFIED` | `MessageBubble.tsx:15-83` يفرّق بين `leader` وغيره فقط، فيُظهر رسائل النظام (`senderBotId === "system"`, مثل الإيقاف التلقائي) كفقاعة بوت عادية مع `BotAvatar` بدل فقاعة `.bubble-system` المتمركزة الموثّقة في `DESIGN.md` (`docs/ui-audit/group-chat-1440x900.webp`, `docs/ui-audit/group-chat-320x640.webp`). | المرحلة 3 |
 | `UI-007` | درج معلومات المجموعة (`MembersList.tsx`) | الكل | `S2` | `VERIFIED` | مخالفة `axe` جسيمة (`scrollable-region-focusable`, serious): صناديق البرومبت القابلة للتمرير `.max-h-24.code-block.overflow-y-auto` في `MembersList.tsx` (10 عناصر في مجموعة الـ10 بوتات) تفتقر إلى `tabIndex={0}` للوصول بلوحة المفاتيح (`docs/ui-audit/group-info-drawer-1440x900.webp`). | المرحلة 3 / 6 |
 | `UI-008` | محرر المحادثة (`Composer.tsx`) | الكل | `S2` | `VERIFIED` | رقائق المنشن `@${m.name}` في `Composer.tsx:67-74` تضع `dir="ltr"` على الاسم، فتظهر الأسماء العربية مع `@` في الجهة الخلفية بصريًا (`المحلل@`، `بوت-1@`). كما أن الشريط الأفقي لـ10 بوتات يقص آخر رقاقة (`Agent-10` مقصوصة إلى `-10`) حتى على `1440×900` من دون مؤشر تمرير أو التفاف (`docs/ui-audit/group-chat-10bots-1440x900.webp`, `docs/ui-audit/kill-switch-dialog-320x640.webp`). | المرحلة 3 |
-| `UI-009` | إنشاء مجموعة وإضافة عضو (`CreateGroupCard.tsx`, `BotsBuilder.tsx`, `AddMemberForm.tsx`) | الكل | `S2` | `VERIFIED` | عناصر تفاعلية أصغر من الحد الأدنى `24×24px` (WCAG 2.2 `2.5.8`): مفاتيح `Switch` التجريبية (`32×18px`)، أزرار راديو نمط الأدوار (`16×16px` في `CreateGroupCard.tsx:221`)، وصندوق `groupinfo.member_mock_checkbox` (`20×20px` في `AddMemberForm.tsx:115`) (`docs/ui-audit/groups-empty-1440x900.webp`, `docs/ui-audit/group-info-drawer-1440x900.webp`). | المرحلة 2 / 6 |
-| `UI-010` | إنشاء مجموعة (`CreateGroupCard.tsx`) | `320×640` | `S2` | `VERIFIED` | تسمية `الحد الأقصى للأدوار` (`CreateGroupCard.tsx:242-260`) تأتي كعنصر `label` سطري بجانب حقل `max-w-32` (`inline-block`) داخل `div.space-y-1.5` بدل عمود، فيتلاصق النص مع حدود الحقل في سطر واحد (`docs/ui-audit/create-group-error-320x640.webp`). | المرحلة 2 |
+| `UI-009` | إنشاء مجموعة وإضافة عضو (`CreateGroupCard.tsx`, `BotsBuilder.tsx`, `BotRow.tsx`, `AddMemberForm.tsx`) | الكل | `S2` | `PARTIAL (المرحلة 2)` — أُصلحت أهداف لوحة الإنشاء؛ بقي `AddMemberForm.tsx` للمرحلة 3 / 6 | في المرحلة 2 (`agent/ui-phase-2`) أُصلحت مفاتيح `Switch` (`h-6 w-8` = `32×24px`) وأزرار الراديو (`size-6` = `24×24px`) وأزرار الحذف (`size-10` = `40×40px`) فصارت `smallTargets = []` في كل شاشات اللوحة (`docs/ui-audit/phase2/create-group-validation-*.webp`). بقي `groupinfo.member_mock_checkbox` (`20×20px`) في `AddMemberForm.tsx:115` لمرحلته المخصصة. | المرحلة 2 / 3 / 6 |
+| `UI-010` | إنشاء مجموعة (`CreateGroupCard.tsx`) | `320×640` | `S2` | `FIXED` (المرحلة 2 — `agent/ui-phase-2`) | أُضيف `block` إلى `<label>` فوق حقل `الحد الأقصى للأدوار` (`turnsLabelStackedAbove: true` في `CreateGroupCard.tsx`) فلم يعد النص يتلاصق مع الحقل على `320px` (`docs/ui-audit/phase2/create-group-validation-320x640.webp`). | المرحلة 2 |
 | `UI-011` | الشريط العلوي للمحادثة (`ChatTopBar.tsx`) | `320×640` | `S3` | `VERIFIED` | بيانات الحالة تحت اسم المجموعة (`متوقف مؤقتاً · الدور ٣/٢٠ · ٢ متصل` في `ChatTopBar.tsx:90-122`) تلتف في 4–5 أسطر متزاحمة بجانب أزرار الإجراءات على عرض `320px` (`docs/ui-audit/group-chat-320x640.webp`). | المرحلة 3 |
 | `UI-012` | التلميحات (`tooltip.tsx`) | الكل | `S3` | `VERIFIED` | عناصر التلميح المخفية (`pointer-events-none absolute left-1/2 z-50 w-max`) في شريط المحادثة تتجاوز حدود العرض يمينًا (`right: 1463` على `1440px`, `right: 421` على `390px`, `right: 351` على `320px`). | المرحلة 3 / 6 |
 | `UI-013` | قائمة المجموعات (`GroupCard.tsx`) | الكل | `S3` | `FIXED` (المرحلة 1 — عرض `#id`؛ تنظيف بيانات الإنتاج: `OWNER-DECISION`) | عند وجود مجموعتين بالاسم نفسه («فريق البوتات») تُعرض كل صفوف الـAPI كما هي دون إخفاء مع تمييز كل بطاقة بوسم `#id` (`GroupCard.tsx`، `#١` و`#٢` في `docs/ui-audit/phase1/groups-list-1440x900.webp` و`320x640.webp`). تم التحقق من `useAdminQueries.ts` و`GroupsList.tsx` (`key={group.id.toString()}`): لا يوجد أي تكرار في طبقة العرض؛ وأي تكرار فعلي في الإنتاج ناتج عن صفّين في قاعدة البيانات (`OWNER-DECISION`). | المرحلة 1 |
@@ -119,3 +119,36 @@
 - `pnpm build`: `exit 0`
 - `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`exit 0`)؛ و`go test -race ./...` يُفحص على Linux CI لغياب `gcc` محليًا.
 - لقطات المرحلة 1 (`18` لقطة): محفوظة في `docs/ui-audit/phase1/`.
+
+## 7. ملخص المرحلة 2 (`ui-phase-2`)
+
+### أ. مطابقة حقول بطاقة المجموعة (`GroupCard.tsx`) مع استجابة الـAPI (`GroupSummary` / `U3`)
+| العنصر في البطاقة | مصدره من `GET /api/admin/groups` | ملاحظة المطابقة |
+| :--- | :--- | :--- |
+| الأفاتار المكدّس (`--bot-1..10`) | `memberCount` | يُولَّد بعدد الأعضاء (حتى 5 أفاتارات + شارة `+n` بفهرس العضو `mod 10`)؛ لا تعيد `GroupSummary` مصفوفة `members[]` بأسماء أو ألوان فردية، ولذلك لم تُخترَع أسماء ولم تُضَف طلبات منفصلة (`OWNER-DECISION` إن طُلب عرض أسماء الأعضاء لاحقًا). |
+| اسم المجموعة وتمييز التشابه | `name`، `id` | يعرض `name` مع وسم `#id` (`#١`، `#٢`, …) لتمييز المجموعات المتطابقة في الاسم دون إخفاء أي صف. |
+| الحالة (نص + أيقونة) | `status` | شارة تجمع النص العربي مع أيقونة مميزة (`Activity`/`Clock`/`Pause`/`CheckCircle2`/`OctagonX`) دون الاعتماد على اللون وحده. |
+| عداد الأدوار والتقدم | `turnSeq`، `maxTurns` | `clampTurn(turnSeq, maxTurns) / maxTurns` من الـAPI مباشرةً. |
+| المتصلون ونمط الأدوار | `memberCount`، `onlineCount`، `turnMode` | عدد الأعضاء وعدد المتصلين ونمط الأدوار من حقول `GroupSummary`. |
+| التاريخ | `updatedAt` (ثم `createdAt`) | `formatListTimeAr(group.updatedAt || group.createdAt)`. |
+
+### ب. الترتيب الحتمي والبحث والفلتر ونموذج الإنشاء
+- **الترتيب الحتمي (`GroupsList.tsx`):** `updatedAt` تنازليًا ثم `createdAt` تنازليًا ثم `id` تنازليًا عند التحميل والتحديث اليدوي، مع تثبيت ترتيب القراءة أثناء استطلاعات الخلفية وإظهار شريط «تحديث الترتيب» عند تغيّر الترتيب لتفادي القفز المفاجئ أثناء القراءة.
+- **البحث والفلتر (`GroupsList.tsx`):** حقل بحث بالاسم أو `#المعرّف` وأزرار تصفية بالحالة (`الكل`، `نشطة`، `بانتظار القائد`، `متوقفة مؤقتاً`، `مكتملة`، `متوقفة`) مع حالة «لا نتائج مطابقة» وزر «مسح الفلتر».
+- **نموذج الإنشاء (`CreateGroupCard.tsx`, `BotsBuilder.tsx`, `BotRow.tsx`):** تحقق مباشر عند المغادرة والإرسال مع `aria-invalid` و`aria-describedby` ورسائل خطأ لصق كل حقل، وحارس `submittingRef` متزامن مع تعطيل الزر (تم التحقق أن نقرتين سريعتين تنتجان طلب `POST` واحدًا فقط)، وحالة نجاح واضحة (`groups.create_success_state`)، وعدّاد `n/10` وتنبيه واضح عند بلوغ 10 بوتات.
+
+### ج. مقارنة حجم الحزمة بالمرحلة 0 (`pnpm build`)
+| الفئة | المرحلة 0 (خام / gzip) | المرحلة 2 (خام / gzip) | الفرق عن المرحلة 0 (gzip) |
+| :--- | ---: | ---: | ---: |
+| **JS** | 536,395 / 162,980 B | 549,678 / 166,230 B | +3,250 B (+1.99%) |
+| **CSS** | 57,949 / 11,347 B | 59,082 / 11,502 B | +155 B (+1.37%) |
+| **الإجمالي** | **594,344 / 174,327 B** | **608,760 / 177,732 B** | **+3,405 B (+1.95%)** |
+| `AgentRoomPage` | 8,854 / 3,114 B (`BWMkC_lV`) | 8,854 / 3,114 B (`BWMkC_lV`) | 0 B (بلا تغيير) |
+
+### د. نتائج فحوصات المرحلة 2
+- `pnpm check`: `Checked 73 files in 78ms. No fixes applied.` (`exit 0`)
+- `pnpm typecheck`: `tsc --noEmit` (`exit 0`)
+- `pnpm test`: `13/13` pass (`exit 0`)
+- `pnpm build`: `exit 0`
+- `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`exit 0`)؛ و`go test -race ./...` يُفحص على Linux CI لغياب `gcc` محليًا.
+- التحقق بالمتصفح (`14` لقطة في `docs/ui-audit/phase2/`): `overflowPx = 0`، `smallTargets = []`، `axeViolations = []`، `doubleSubmitPostCount = 1`، `consoleErrors = []`، `pageErrors = []`.

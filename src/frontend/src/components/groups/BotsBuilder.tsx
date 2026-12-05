@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { accentClass, formatNumberAr, initialOf } from "@/lib/convert";
-import { Plus, Sparkles } from "lucide-react";
+import { Info, Plus, Sparkles } from "lucide-react";
 import BotRow from "./BotRow";
 import {
   type BotDraft,
@@ -13,9 +13,18 @@ import {
 interface BotsBuilderProps {
   bots: BotDraft[];
   onChange: (bots: BotDraft[]) => void;
+  showAllErrors?: boolean;
+  touchedNames?: Record<string, boolean>;
+  onBlurBotName?: (key: string) => void;
 }
 
-export default function BotsBuilder({ bots, onChange }: BotsBuilderProps) {
+export default function BotsBuilder({
+  bots,
+  onChange,
+  showAllErrors = false,
+  touchedNames = {},
+  onBlurBotName,
+}: BotsBuilderProps) {
   const atMin = bots.length <= MIN_BOTS;
   const atMax = bots.length >= MAX_BOTS;
 
@@ -32,7 +41,11 @@ export default function BotsBuilder({ bots, onChange }: BotsBuilderProps) {
           >
             البوتات الأعضاء
           </h3>
-          <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-2xs text-muted-foreground tabular">
+          <span
+            data-ocid="groups.bots_counter"
+            aria-live="polite"
+            className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-2xs font-semibold text-foreground-secondary tabular"
+          >
             {formatNumberAr(bots.length)}/{formatNumberAr(MAX_BOTS)}
           </span>
         </div>
@@ -80,16 +93,26 @@ export default function BotsBuilder({ bots, onChange }: BotsBuilderProps) {
       </ul>
 
       <ul className="space-y-2">
-        {bots.map((bot, index) => (
-          <BotRow
-            key={bot.key}
-            bot={bot}
-            position={index + 1}
-            canRemove={!atMin}
-            onChange={(patch) => patchBot(bot.key, patch)}
-            onRemove={() => onChange(bots.filter((b) => b.key !== bot.key))}
-          />
-        ))}
+        {bots.map((bot, index) => {
+          const shouldValidate =
+            showAllErrors || Boolean(touchedNames[bot.key]);
+          const nameError =
+            shouldValidate && bot.name.trim() === ""
+              ? "أدخل اسماً للبوت."
+              : null;
+          return (
+            <BotRow
+              key={bot.key}
+              bot={bot}
+              position={index + 1}
+              canRemove={!atMin}
+              nameError={nameError}
+              onNameBlur={() => onBlurBotName?.(bot.key)}
+              onChange={(patch) => patchBot(bot.key, patch)}
+              onRemove={() => onChange(bots.filter((b) => b.key !== bot.key))}
+            />
+          );
+        })}
       </ul>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -99,7 +122,10 @@ export default function BotsBuilder({ bots, onChange }: BotsBuilderProps) {
           size="sm"
           data-ocid="groups.add_bot_button"
           disabled={atMax}
-          onClick={() => onChange([...bots, blankBot(bots)])}
+          onClick={() => {
+            if (atMax) return;
+            onChange([...bots, blankBot(bots)]);
+          }}
         >
           <Plus aria-hidden="true" className="size-3.5" />
           إضافة بوت
@@ -113,12 +139,13 @@ export default function BotsBuilder({ bots, onChange }: BotsBuilderProps) {
           </p>
         ) : null}
         {atMax ? (
-          <p
+          <output
             data-ocid="groups.max_bots_message"
-            className="text-2xs text-warning"
+            className="inline-flex items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2.5 py-1 text-2xs font-medium text-warning"
           >
+            <Info aria-hidden="true" className="size-3.5 shrink-0" />
             وصلت إلى الحد الأقصى: {formatNumberAr(MAX_BOTS)} بوتات في المجموعة.
-          </p>
+          </output>
         ) : null}
       </div>
     </section>

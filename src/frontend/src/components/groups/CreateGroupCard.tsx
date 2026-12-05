@@ -1,16 +1,30 @@
 import { Button } from "@/components/ui/button";
 import { useCreateGroup } from "@/hooks/useAdminQueries";
-import { TurnMode } from "@/lib/api";
-import { numberToBigint, turnModeHintAr, turnModeLabelAr } from "@/lib/convert";
+import { type GroupId, TurnMode } from "@/lib/api";
+import {
+  formatNumberAr,
+  numberToBigint,
+  turnModeHintAr,
+  turnModeLabelAr,
+} from "@/lib/convert";
 import { cn } from "@/lib/utils";
-import { useNavigate } from "@tanstack/react-router";
-import { AlertCircle, AtSign, Plus, Repeat, Users } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import {
+  AlertCircle,
+  AtSign,
+  CheckCircle2,
+  Plus,
+  Repeat,
+  Users,
+} from "lucide-react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import BotsBuilder from "./BotsBuilder";
 import {
   DEFAULT_GROUP_DESCRIPTION,
   DEFAULT_GROUP_NAME,
   DEFAULT_MAX_TURNS,
+  MAX_BOTS,
+  MIN_BOTS,
   presetBots,
 } from "./botDraft";
 
@@ -21,6 +35,8 @@ const TURN_MODES = [
   { mode: TurnMode.auto_round_robin, icon: Repeat },
   { mode: TurnMode.leader_round, icon: AtSign },
 ] as const;
+
+const MAX_TURNS_UPPER = 1000;
 
 function SectionHeading({
   step,
@@ -59,31 +75,87 @@ export default function CreateGroupCard() {
   const [turnMode, setTurnMode] = useState<TurnMode>(TurnMode.auto_round_robin);
   const [maxTurns, setMaxTurns] = useState(String(DEFAULT_MAX_TURNS));
   const [bots, setBots] = useState(presetBots);
-  const [validation, setValidation] = useState<string | null>(null);
+
+  const [submitted, setSubmitted] = useState(false);
+  const [touched, setTouched] = useState<{
+    name?: boolean;
+    maxTurns?: boolean;
+    botNames?: Record<string, boolean>;
+  }>({});
+  const [createdId, setCreatedId] = useState<GroupId | null>(null);
+
+  // Synchronous re-entry lock prevents rapid double-clicks from issuing two POSTs
+  // before React re-renders the disabled submit state.
+  const submittingRef = useRef(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const turnsInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (createdId === null) return;
+    const timer = window.setTimeout(() => {
+      void navigate({
+        to: "/admin/g/$id",
+        params: { id: createdId.toString() },
+      });
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [createdId, navigate]);
+
+  const parsedTurns = Number.parseInt(maxTurns, 10);
+  const nameErrorRaw = name.trim() === "" ? "أدخل اسماً للمجموعة." : null;
+  const maxTurnsErrorRaw =
+    !Number.isFinite(parsedTurns) ||
+    parsedTurns < 1 ||
+    parsedTurns > MAX_TURNS_UPPER
+      ? `الحد الأقصى للأدوار يجب أن يكون بين ١ و${formatNumberAr(MAX_TURNS_UPPER)}.`
+      : null;
+  const botsNameMissing = bots.some((b) => b.name.trim() === "");
+  const botsCountInvalid = bots.length < MIN_BOTS || bots.length > MAX_BOTS;
+
+  const showNameError = (submitted || touched.name) && nameErrorRaw !== null;
+  const showTurnsError =
+    (submitted || touched.maxTurns) && maxTurnsErrorRaw !== null;
+  const formSummaryError =
+    submitted &&
+    (nameErrorRaw || maxTurnsErrorRaw || botsNameMissing || botsCountInvalid)
+      ? (nameErrorRaw ??
+        maxTurnsErrorRaw ??
+        (botsCountInvalid
+          ? `يجب أن تضم المجموعة من ${formatNumberAr(MIN_BOTS)} إلى ${formatNumberAr(MAX_BOTS)} بوتات.`
+          : "لكل بوت اسم، أكمل الأسماء الفارغة أو احذف الصفوف."))
+      : createGroup.isError
+        ? "تعذر إنشاء المجموعة. تحقق من الاتصال وحاول مرة أخرى."
+        : null;
+
+  const nameErrorId = `${uid}-name-error`;
+  const turnsErrorId = `${uid}-turns-error`;
+  const isBusy = createGroup.isPending || createdId !== null;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const turns = Number.parseInt(maxTurns, 10);
-    if (name.trim() === "") {
-      setValidation("أدخل اسماً للمجموعة.");
+    if (submittingRef.current || isBusy) return;
+    setSubmitted(true);
+
+    if (nameErrorRaw) {
+      nameInputRef.current?.focus();
       return;
     }
-    if (!Number.isFinite(turns) || turns < 1) {
-      setValidation("الحد الأقصى للأدوار يجب أن يكون ١ على الأقل.");
+    if (maxTurnsErrorRaw) {
+      turnsInputRef.current?.focus();
       return;
     }
-    if (bots.some((b) => b.name.trim() === "")) {
-      setValidation("لكل بوت اسم، أكمل الأسماء الفارغة أو احذف الصفوف.");
+    if (botsCountInvalid || botsNameMissing) {
       return;
     }
-    setValidation(null);
+
+    submittingRef.current = true;
     createGroup.mutate(
       {
         name: name.trim(),
         description: description.trim(),
         topic: topic.trim(),
         turnMode,
-        maxTurns: numberToBigint(turns),
+        maxTurns: numberToBigint(parsedTurns),
         members: bots.map((b) => ({
           name: b.name.trim(),
           roleTitle: b.roleTitle.trim(),
@@ -93,22 +165,20 @@ export default function CreateGroupCard() {
       },
       {
         onSuccess: (id) => {
-          void navigate({ to: "/admin/g/$id", params: { id: id.toString() } });
+          setCreatedId(id);
+        },
+        onError: () => {
+          submittingRef.current = false;
         },
       },
     );
   };
 
-  const errorText =
-    validation ??
-    (createGroup.isError
-      ? "تعذر إنشاء المجموعة. تحقق من الاتصال وحاول مرة أخرى."
-      : null);
-
   return (
     <form
       id="create-group"
       data-ocid="groups.create_form"
+      noValidate
       onSubmit={handleSubmit}
       className="admin-card scroll-mt-6 overflow-hidden"
     >
@@ -137,23 +207,42 @@ export default function CreateGroupCard() {
             <div className="space-y-1.5">
               <label
                 htmlFor={`${uid}-name`}
-                className="text-xs font-semibold text-foreground-secondary"
+                className="block text-xs font-semibold text-foreground-secondary"
               >
                 اسم المجموعة
               </label>
               <input
+                ref={nameInputRef}
                 id={`${uid}-name`}
                 data-ocid="groups.name_input"
                 value={name}
                 maxLength={80}
+                required
+                aria-invalid={showNameError ? true : undefined}
+                aria-describedby={showNameError ? nameErrorId : undefined}
+                onBlur={() => setTouched((t) => ({ ...t, name: true }))}
                 onChange={(e) => setName(e.target.value)}
-                className={fieldClass}
+                className={cn(
+                  fieldClass,
+                  showNameError &&
+                    "border-destructive focus-visible:ring-destructive/40",
+                )}
               />
+              {showNameError ? (
+                <p
+                  id={nameErrorId}
+                  role="alert"
+                  data-ocid="groups.name_error"
+                  className="text-2xs font-medium text-destructive"
+                >
+                  {nameErrorRaw}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <label
                 htmlFor={`${uid}-topic`}
-                className="text-xs font-semibold text-foreground-secondary"
+                className="block text-xs font-semibold text-foreground-secondary"
               >
                 الموضوع
               </label>
@@ -170,7 +259,7 @@ export default function CreateGroupCard() {
             <div className="space-y-1.5 sm:col-span-2">
               <label
                 htmlFor={`${uid}-desc`}
-                className="text-xs font-semibold text-foreground-secondary"
+                className="block text-xs font-semibold text-foreground-secondary"
               >
                 الوصف
               </label>
@@ -224,7 +313,7 @@ export default function CreateGroupCard() {
                       value={mode}
                       checked={selected}
                       onChange={() => setTurnMode(mode)}
-                      className="size-4 accent-[oklch(var(--primary))]"
+                      className="size-6 shrink-0 accent-[oklch(var(--primary))]"
                     />
                   </span>
                   <span className="block text-sm font-bold text-foreground">
@@ -242,22 +331,41 @@ export default function CreateGroupCard() {
         <div className="space-y-1.5">
           <label
             htmlFor={`${uid}-turns`}
-            className="text-xs font-semibold text-foreground-secondary"
+            className="block text-xs font-semibold text-foreground-secondary"
           >
             الحد الأقصى للأدوار
           </label>
           <input
+            ref={turnsInputRef}
             id={`${uid}-turns`}
             data-ocid="groups.max_turns_input"
             type="number"
             inputMode="numeric"
             min={1}
-            max={1000}
+            max={MAX_TURNS_UPPER}
             value={maxTurns}
+            aria-invalid={showTurnsError ? true : undefined}
+            aria-describedby={showTurnsError ? turnsErrorId : undefined}
+            onBlur={() => setTouched((t) => ({ ...t, maxTurns: true }))}
             onChange={(e) => setMaxTurns(e.target.value)}
-            className={cn(fieldClass, "max-w-32 text-center")}
+            className={cn(
+              fieldClass,
+              "max-w-32 text-center",
+              showTurnsError &&
+                "border-destructive focus-visible:ring-destructive/40",
+            )}
             dir="ltr"
           />
+          {showTurnsError ? (
+            <p
+              id={turnsErrorId}
+              role="alert"
+              data-ocid="groups.max_turns_error"
+              className="text-2xs font-medium text-destructive"
+            >
+              {maxTurnsErrorRaw}
+            </p>
+          ) : null}
           <p className="text-2xs text-muted-foreground">
             تتوقف المجموعة تلقائياً عند بلوغ هذا العدد من الأدوار.
           </p>
@@ -270,9 +378,37 @@ export default function CreateGroupCard() {
           title="أعضاء المجموعة"
           hint="من ٢ إلى ١٠ بوتات، لكل بوت اسم ودور ولون مميز."
         />
-        <BotsBuilder bots={bots} onChange={setBots} />
+        <BotsBuilder
+          bots={bots}
+          onChange={setBots}
+          showAllErrors={submitted}
+          touchedNames={touched.botNames}
+          onBlurBotName={(key) =>
+            setTouched((t) => ({
+              ...t,
+              botNames: { ...(t.botNames ?? {}), [key]: true },
+            }))
+          }
+        />
 
-        {errorText ? (
+        {createdId !== null ? (
+          <output
+            data-ocid="groups.create_success_state"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 p-3 text-xs font-medium text-success"
+          >
+            <span className="flex items-center gap-2">
+              <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
+              تم إنشاء المجموعة بنجاح! جارٍ فتح المحادثة…
+            </span>
+            <Link
+              to="/admin/g/$id"
+              params={{ id: createdId.toString() }}
+              className="font-bold underline underline-offset-4"
+            >
+              فتح الآن
+            </Link>
+          </output>
+        ) : formSummaryError ? (
           <div
             role="alert"
             data-ocid="groups.create_error_state"
@@ -282,7 +418,7 @@ export default function CreateGroupCard() {
               aria-hidden="true"
               className="mt-0.5 size-4 shrink-0"
             />
-            <span>{errorText}</span>
+            <span>{formSummaryError}</span>
           </div>
         ) : null}
       </div>
@@ -293,10 +429,13 @@ export default function CreateGroupCard() {
           size="lg"
           data-ocid="groups.submit_button"
           loading={createGroup.isPending}
+          disabled={isBusy}
           className="w-full"
         >
           {createGroup.isPending ? (
             <span data-ocid="groups.create_loading_state">جارٍ الإنشاء…</span>
+          ) : createdId !== null ? (
+            <span>تم الإنشاء</span>
           ) : (
             <>
               <Plus aria-hidden="true" className="size-4" />
