@@ -21,6 +21,7 @@ export default function AddMemberForm({
   const add = useAddMember();
   const [name, setName] = useState("");
   const [roleTitle, setRoleTitle] = useState("");
+  const [rolePrompt, setRolePrompt] = useState("");
   const [color, setColor] = useState<string | null>(null);
   const [isMock, setIsMock] = useState(false);
 
@@ -37,11 +38,13 @@ export default function AddMemberForm({
     const draft = {
       name: name.trim(),
       roleTitle: roleTitle.trim(),
+      rolePrompt: rolePrompt.trim(),
       accentColor: activeColor,
       isMock,
     };
     setName("");
     setRoleTitle("");
+    setRolePrompt("");
     setColor(null);
     setIsMock(false);
     add.mutate(
@@ -50,6 +53,7 @@ export default function AddMemberForm({
         onError: () => {
           setName((c) => (c === "" ? draft.name : c));
           setRoleTitle((c) => (c === "" ? draft.roleTitle : c));
+          setRolePrompt((c) => (c === "" ? draft.rolePrompt : c));
           setIsMock(draft.isMock);
         },
       },
@@ -84,6 +88,19 @@ export default function AddMemberForm({
           placeholder="مثال: كاتب المحتوى"
           autoComplete="off"
           className={FIELD}
+        />
+      </label>
+      <label className="flex flex-col gap-1.5 text-xs font-semibold text-muted-foreground">
+        تعليمات الدور (اختياري)
+        <textarea
+          value={rolePrompt}
+          onChange={(e) => setRolePrompt(e.target.value)}
+          disabled={full}
+          maxLength={1000}
+          rows={2}
+          data-ocid="groupinfo.member_role_prompt_input"
+          placeholder="تعليمات مخصصة يتبعها هذا البوت في كل دور"
+          className="admin-input w-full resize-y px-4 py-2.5 text-base placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:text-sm"
         />
       </label>
       <fieldset className="flex flex-col gap-1.5" disabled={full}>

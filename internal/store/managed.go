@@ -1280,11 +1280,12 @@ func (s *Store) RunnableManagedAssignments(ctx context.Context) ([]AgentAssignme
 // is sent, and SubmitManagedAgentReply re-validates it before the reply is
 // stored, so a stale snapshot can never win a race.
 type AgentRunPrompt struct {
-	Run      AgentRun
-	Group    Group
-	Agent    ManagedAgent
-	Price    *ModelPrice
-	Messages []Message
+	Run              AgentRun
+	Group            Group
+	Agent            ManagedAgent
+	MemberRolePrompt string
+	Price            *ModelPrice
+	Messages         []Message
 }
 
 // LoadAgentRunPrompt loads a run with its group, agent config, stored model
@@ -1318,6 +1319,12 @@ func (s *Store) LoadAgentRunPrompt(ctx context.Context, runID, maxMessages int64
 		return nil, err
 	}
 	out := &AgentRunPrompt{Run: *run, Group: *g, Agent: *agent, Messages: msgs}
+	var memberRolePrompt string
+	if err := s.ro.QueryRowContext(ctx,
+		"SELECT role_prompt FROM bot_members WHERE group_id = ? AND bot_id = ?",
+		run.GroupID, run.BotID).Scan(&memberRolePrompt); err == nil {
+		out.MemberRolePrompt = memberRolePrompt
+	}
 	// Price the model frozen on the run row: an admin may have changed the
 	// agent's model after this attempt was created.
 	if price, err := loadModelPrice(ctx, s.ro, agent.ConnectionID, run.Model); err == nil {

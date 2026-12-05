@@ -98,6 +98,16 @@ export default function BotRow({
             onChange={(e) => onChange({ roleTitle: e.target.value })}
             className={fieldClass}
           />
+          <textarea
+            data-ocid={`${ocid}.role_prompt_input`}
+            aria-label={`تعليمات الدور للبوت ${formatNumberAr(position)}`}
+            value={bot.rolePrompt}
+            maxLength={1000}
+            rows={2}
+            placeholder="تعليمات الدور للبوت (اختياري)"
+            onChange={(e) => onChange({ rolePrompt: e.target.value })}
+            className="w-full min-w-0 resize-y rounded-md border border-border bg-elevated/60 px-3 py-2 text-xs text-foreground outline-none transition-[border-color,box-shadow] duration-fast hover:border-border-strong placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 sm:col-span-2"
+          />
         </div>
         <button
           type="button"

@@ -9,6 +9,7 @@ import {
   useManagedAgents,
   useRemoveMember,
   useRotateMemberToken,
+  useSetMemberRolePrompt,
   useTools,
 } from "@/hooks/useAdminQueries";
 import type { MemberView } from "@/lib/api";
@@ -79,6 +80,7 @@ export default function MembersList({
 }) {
   const remove = useRemoveMember();
   const rotate = useRotateMemberToken();
+  const saveRolePrompt = useSetMemberRolePrompt();
   const { toast } = useToast();
   const { data: allTools = [] } = useTools();
   const { data: memberTools = [] } = useGroupMemberTools(groupId);
@@ -93,6 +95,8 @@ export default function MembersList({
   const [expandedToolsBotId, setExpandedToolsBotId] = useState<string | null>(
     null,
   );
+  const [editingRoleBotId, setEditingRoleBotId] = useState<string | null>(null);
+  const [roleDraft, setRoleDraft] = useState("");
   const canRemove = members.length > MIN_MEMBERS;
 
   return (
@@ -152,6 +156,14 @@ export default function MembersList({
                   <p className="truncate text-2xs text-muted-foreground">
                     <bdi>{m.roleTitle || "بدون دور محدد"}</bdi>
                   </p>
+                  {m.rolePrompt ? (
+                    <p
+                      data-ocid={`groupinfo.member_role_prompt.${i + 1}`}
+                      className="mt-1 line-clamp-2 text-2xs text-foreground-secondary"
+                    >
+                      <bdi>{m.rolePrompt}</bdi>
+                    </p>
+                  ) : null}
                   <p
                     className={cn(
                       "mt-1 flex items-center gap-1.5 text-2xs",
@@ -239,6 +251,29 @@ export default function MembersList({
                   <Wrench aria-hidden="true" className="size-3.5" />
                   الأدوات ({activeTools.length})
                 </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-ocid={`groupinfo.edit_role_prompt_button.${i + 1}`}
+                  aria-expanded={editingRoleBotId === m.botId}
+                  onClick={() => {
+                    if (editingRoleBotId === m.botId) {
+                      setEditingRoleBotId(null);
+                    } else {
+                      setEditingRoleBotId(m.botId);
+                      setRoleDraft(m.rolePrompt ?? "");
+                    }
+                  }}
+                  className={cn(
+                    "border",
+                    editingRoleBotId === m.botId &&
+                      "border-primary/40 bg-primary/10 text-primary",
+                  )}
+                >
+                  <ScrollText aria-hidden="true" className="size-3.5" />
+                  تعليمات الدور
+                </Button>
                 {access.canRotateToken ? (
                   confirming ? (
                     <Button
@@ -304,6 +339,65 @@ export default function MembersList({
                     تأكيد التدوير
                   </Button>
                 </div>
+              ) : null}
+
+              {editingRoleBotId === m.botId ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    saveRolePrompt.mutate(
+                      { groupId, botId: m.botId, rolePrompt: roleDraft.trim() },
+                      {
+                        onSuccess: () => {
+                          setEditingRoleBotId(null);
+                          toast({
+                            tone: "success",
+                            title: "تم تحديث تعليمات الدور",
+                            description: `يسري التحديث لـ ${m.name} بدءاً من الدور التالي.`,
+                          });
+                        },
+                      },
+                    );
+                  }}
+                  className="mt-3 space-y-2 border-t border-border-subtle pt-3"
+                >
+                  <label className="block text-2xs font-semibold text-muted-foreground">
+                    تعليمات الدور للبوت (تسري من الدور التالي دون إعادة تشغيل)
+                  </label>
+                  <textarea
+                    value={roleDraft}
+                    onChange={(e) => setRoleDraft(e.target.value)}
+                    maxLength={1000}
+                    rows={3}
+                    data-ocid={`groupinfo.role_prompt_textarea.${i + 1}`}
+                    placeholder="اتركه فارغاً لإزالة تعليمات الدور"
+                    className="admin-input w-full resize-y px-3 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                  />
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      loading={saveRolePrompt.isPending}
+                      data-ocid={`groupinfo.save_role_prompt_button.${i + 1}`}
+                    >
+                      حفظ الدور
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={saveRolePrompt.isPending}
+                      onClick={() => setEditingRoleBotId(null)}
+                    >
+                      إلغاء
+                    </Button>
+                  </div>
+                  {saveRolePrompt.isError ? (
+                    <p role="alert" className="text-2xs text-destructive">
+                      تعذر حفظ تعليمات الدور.
+                    </p>
+                  ) : null}
+                </form>
               ) : null}
 
               {expandedToolsBotId === m.botId ? (

@@ -26,6 +26,7 @@ import {
   revokeAllSessions as apiRevokeAllSessions,
   sendLeaderMessage as apiSendLeaderMessage,
   setMaxTurns as apiSetMaxTurns,
+  setMemberRolePrompt as apiSetMemberRolePrompt,
   setMemberTool as apiSetMemberTool,
   setTurnMode as apiSetTurnMode,
   skipCurrentTurn as apiSkipCurrentTurn,
@@ -322,8 +323,8 @@ export function useSetMaxTurns() {
 export function useAddMember() {
   const refresh = useRefreshGroups();
   return useMutation<void, Error, { groupId: GroupId } & MemberInput>({
-    mutationFn: ({ groupId, name, roleTitle, accentColor, isMock }) =>
-      apiAddMember(groupId, { name, roleTitle, accentColor, isMock }),
+    mutationFn: ({ groupId, name, roleTitle, rolePrompt, accentColor, isMock }) =>
+      apiAddMember(groupId, { name, roleTitle, rolePrompt, accentColor, isMock }),
     onSuccess: (_data, { groupId }) => {
       refresh(groupId);
     },
@@ -344,6 +345,21 @@ export function useRotateMemberToken() {
   const refresh = useRefreshGroups();
   return useMutation<string, Error, { groupId: GroupId; botId: string }>({
     mutationFn: ({ groupId, botId }) => rotateMemberToken(groupId, botId),
+    onSuccess: (_data, { groupId }) => {
+      refresh(groupId);
+    },
+  });
+}
+
+export function useSetMemberRolePrompt() {
+  const refresh = useRefreshGroups();
+  return useMutation<
+    void,
+    Error,
+    { groupId: GroupId; botId: string; rolePrompt: string }
+  >({
+    mutationFn: ({ groupId, botId, rolePrompt }) =>
+      apiSetMemberRolePrompt(groupId, botId, rolePrompt),
     onSuccess: (_data, { groupId }) => {
       refresh(groupId);
     },

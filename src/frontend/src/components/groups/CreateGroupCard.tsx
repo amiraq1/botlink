@@ -13,6 +13,7 @@ import {
   AlertCircle,
   AtSign,
   CheckCircle2,
+  GitPullRequest,
   Plus,
   Repeat,
   Users,
@@ -34,6 +35,7 @@ const fieldClass =
 const TURN_MODES = [
   { mode: TurnMode.auto_round_robin, icon: Repeat },
   { mode: TurnMode.leader_round, icon: AtSign },
+  { mode: TurnMode.review, icon: GitPullRequest },
 ] as const;
 
 const MAX_TURNS_UPPER = 1000;
@@ -159,6 +161,7 @@ export default function CreateGroupCard() {
         members: bots.map((b) => ({
           name: b.name.trim(),
           roleTitle: b.roleTitle.trim(),
+          rolePrompt: b.rolePrompt.trim(),
           accentColor: b.accentColor,
           isMock: b.isMock,
         })),
@@ -285,7 +288,7 @@ export default function CreateGroupCard() {
             title="نمط الأدوار"
             hint="اختر كيف يتناوب البوتات على الكتابة."
           />
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-3">
             {TURN_MODES.map(({ mode, icon: Icon }) => {
               const selected = turnMode === mode;
               return (

@@ -27,6 +27,7 @@ export enum MessageRole {
 export enum TurnMode {
   auto_round_robin = "auto_round_robin",
   leader_round = "leader_round",
+  review = "review",
 }
 
 export interface Group {
@@ -71,6 +72,7 @@ export interface GroupSummary {
 export interface MemberInput {
   name: string;
   roleTitle: string;
+  rolePrompt?: string;
   isMock: boolean;
   accentColor: string;
 }
@@ -90,6 +92,7 @@ export interface MemberView {
   agentToken: string;
   name: string;
   roleTitle: string;
+  rolePrompt?: string;
   isMock: boolean;
   isManaged: boolean;
   accentColor: string;
@@ -121,6 +124,7 @@ export interface RoomState {
   messages: Array<Message>;
   botName: string;
   roleTitle: string;
+  rolePrompt?: string;
   onlineNames: Array<string>;
   turnSeq: number;
   botId: string;
@@ -332,6 +336,16 @@ export async function rotateMemberToken(
     `/api/admin/groups/${groupId}/members/${botId}/rotate-token`,
   );
   return res.agentToken;
+}
+
+export async function setMemberRolePrompt(
+  groupId: GroupId,
+  botId: string,
+  rolePrompt: string,
+): Promise<void> {
+  await post(`/api/admin/groups/${groupId}/members/${botId}/role-prompt`, {
+    rolePrompt,
+  });
 }
 
 // ---------------------------------------------------------------------------

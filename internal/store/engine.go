@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -124,10 +125,53 @@ func hasMember(ms []Member, botID *string) bool {
 	return false
 }
 
+// nextReviewSpeaker advances sequentially in sorted member order (Writer -> Reviewer -> Approver -> Writer...).
+func nextReviewSpeaker(ms []Member, after *string) *string {
+	n := len(ms)
+	if n == 0 {
+		return nil
+	}
+	afterID := ""
+	if after != nil {
+		afterID = *after
+	}
+	if afterID == "" {
+		id := ms[0].BotID
+		return &id
+	}
+	for i, m := range ms {
+		if m.BotID == afterID {
+			id := ms[(i+1)%n].BotID
+			return &id
+		}
+	}
+	id := ms[0].BotID
+	return &id
+}
+
+var (
+	reviewRejectRe  = regexp.MustCompile(`(?i)(?:\b(?:changes[_\s-]?requested|not\s+approved|rejected|needs[_\s-]?(?:revision|changes))\b|غير\s+معتمد|مرفوض|يحتاج\s+تعديل|طلب\s+تعديلات)`)
+	reviewApproveRe = regexp.MustCompile(`(?i)(?:(?:^|[\s\[\(])(?:approved|lgtm|verdict:\s*approved?)(?:$|[\s\]\.,!\)])|تم\s+الاعتماد|معتمد)`)
+)
+
+func isReviewApproval(content string) bool {
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	if reviewRejectRe.MatchString(content) {
+		return false
+	}
+	return reviewApproveRe.MatchString(content)
+}
+
 // advanceAfterReply is the group state after the current speaker has
 // delivered a reply (real or mock): turnSeq increments and the next speaker
 // / status is chosen according to the turn mode.
 func advanceAfterReply(g *Group, ms []Member, nowMs int64) {
+	advanceAfterReplyWithContent(g, ms, "", nowMs)
+}
+
+func advanceAfterReplyWithContent(g *Group, ms []Member, content string, nowMs int64) {
 	newSeq := g.TurnSeq + 1
 	g.TurnEpoch++ // a new turn assignment
 	if newSeq > g.MaxTurns {
@@ -144,6 +188,32 @@ func advanceAfterReply(g *Group, ms []Member, nowMs int64) {
 		g.Status = "running"
 		g.TurnSeq = newSeq
 		g.CurrentTurnBotID = nextAutoSpeaker(ms, g.CurrentTurnBotID, nowMs)
+		g.TurnQueue = []string{}
+		g.TurnStartedAt = nowMs
+		g.UpdatedAt = nowMs
+	case "review":
+		idx := -1
+		if g.CurrentTurnBotID != nil {
+			for i, m := range ms {
+				if m.BotID == *g.CurrentTurnBotID {
+					idx = i
+					break
+				}
+			}
+		}
+		isFinalReviewer := len(ms) >= 2 && idx == len(ms)-1
+		if isFinalReviewer && isReviewApproval(content) {
+			g.Status = "completed"
+			g.TurnSeq = newSeq
+			g.CurrentTurnBotID = nil
+			g.TurnQueue = []string{}
+			g.TurnStartedAt = nowMs
+			g.UpdatedAt = nowMs
+			return
+		}
+		g.Status = "running"
+		g.TurnSeq = newSeq
+		g.CurrentTurnBotID = nextReviewSpeaker(ms, g.CurrentTurnBotID)
 		g.TurnQueue = []string{}
 		g.TurnStartedAt = nowMs
 		g.UpdatedAt = nowMs
@@ -174,6 +244,9 @@ func advanceAfterSkip(g *Group, ms []Member, nowMs int64) {
 	case "auto_round_robin":
 		g.CurrentTurnBotID = nextAutoSpeaker(ms, g.CurrentTurnBotID, nowMs)
 		g.TurnQueue = []string{}
+	case "review":
+		g.CurrentTurnBotID = nextReviewSpeaker(ms, g.CurrentTurnBotID)
+		g.TurnQueue = []string{}
 	case "leader_round":
 		next, rest := popQueue(g.TurnQueue, ms)
 		if next != nil {
@@ -199,7 +272,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 	if len(in.Members) < 2 || len(in.Members) > 10 {
 		return 0, wrapErr(ErrValidation, "A group needs between 2 and 10 members")
 	}
-	if in.TurnMode != "auto_round_robin" && in.TurnMode != "leader_round" {
+	if in.TurnMode != "auto_round_robin" && in.TurnMode != "leader_round" && in.TurnMode != "review" {
 		return 0, wrapErr(ErrValidation, "unknown turn mode")
 	}
 	tokens := make([]string, len(in.Members))
@@ -235,7 +308,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		}
 		status := "running"
 		var current *string
-		if in.TurnMode == "auto_round_robin" {
+		if in.TurnMode == "auto_round_robin" || in.TurnMode == "review" {
 			v := "bot_1"
 			current = &v
 		} else {
@@ -531,6 +604,19 @@ func (s *Store) ResumeGroup(ctx context.Context, groupID int64, nowMs int64) err
 			g.CurrentTurnBotID = current
 			g.TurnQueue = []string{}
 			g.TurnStartedAt = nowMs
+		case "review":
+			current := g.CurrentTurnBotID
+			if !hasMember(ms, current) {
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
+				current = nextReviewSpeaker(ms, g.CurrentTurnBotID)
+				g.TurnEpoch++
+			}
+			g.Status = "running"
+			g.CurrentTurnBotID = current
+			g.TurnQueue = []string{}
+			g.TurnStartedAt = nowMs
 		case "leader_round":
 			if hasMember(ms, g.CurrentTurnBotID) {
 				g.Status = "running"
@@ -581,7 +667,7 @@ func (s *Store) StopGroup(ctx context.Context, groupID int64, nowMs int64) error
 }
 
 func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, nowMs int64) error {
-	if mode != "auto_round_robin" && mode != "leader_round" {
+	if mode != "auto_round_robin" && mode != "leader_round" && mode != "review" {
 		return wrapErr(ErrValidation, "unknown turn mode")
 	}
 	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
@@ -607,7 +693,7 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 			}
 			g.TurnMode = mode
 			g.TurnQueue = []string{}
-		case "auto_round_robin":
+		case "auto_round_robin", "review":
 			switch g.Status {
 			case "running":
 				current := g.CurrentTurnBotID
@@ -615,7 +701,11 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 					if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
 						return err
 					}
-					current = nextAutoSpeaker(ms, nil, nowMs)
+					if mode == "review" {
+						current = nextReviewSpeaker(ms, nil)
+					} else {
+						current = nextAutoSpeaker(ms, nil, nowMs)
+					}
 					g.TurnEpoch++
 				}
 				g.TurnMode = mode
@@ -627,7 +717,11 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 				}
 				g.TurnMode = mode
 				g.Status = "running"
-				g.CurrentTurnBotID = nextAutoSpeaker(ms, nil, nowMs)
+				if mode == "review" {
+					g.CurrentTurnBotID = nextReviewSpeaker(ms, nil)
+				} else {
+					g.CurrentTurnBotID = nextAutoSpeaker(ms, nil, nowMs)
+				}
 				g.TurnQueue = []string{}
 				g.TurnEpoch++
 				g.TurnStartedAt = nowMs
@@ -782,6 +876,11 @@ func (s *Store) removeMemberTx(ctx context.Context, conn *sql.Conn, groupID int6
 		g.TurnQueue = []string{}
 		g.TurnEpoch++
 		g.TurnStartedAt = nowMs
+	case "review":
+		g.CurrentTurnBotID = nextReviewSpeaker(remaining, &botID)
+		g.TurnQueue = []string{}
+		g.TurnEpoch++
+		g.TurnStartedAt = nowMs
 	case "leader_round":
 		next, rest := popQueue(queue, remaining)
 		if next != nil {
@@ -857,6 +956,36 @@ func (s *Store) RotateToken(ctx context.Context, groupID int64, botID string, no
 	return token, nil
 }
 
+// SetMemberRolePrompt updates a member's optional role_prompt so it takes
+// effect immediately on the member's next turn without restarting the group.
+func (s *Store) SetMemberRolePrompt(ctx context.Context, groupID int64, botID, rawPrompt string, nowMs int64) error {
+	clean := sanitizeRolePrompt(rawPrompt)
+	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := loadGroup(ctx, conn, groupID); err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx,
+			"UPDATE bot_members SET role_prompt = ? WHERE group_id = ? AND bot_id = ?",
+			clean, groupID, botID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return wrapErr(ErrNotFound, "Member not found")
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE groups SET updated_at = ? WHERE id = ?", nowMs, groupID); err != nil {
+			return err
+		}
+		noteChange(ctx, groupID)
+		return nil
+	})
+}
+
 // ---------------------------------------------------------------------------
 // Public room
 // ---------------------------------------------------------------------------
@@ -910,7 +1039,7 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 	}
 	return &RoomState{
 		Status: g.Status, BotID: m.BotID, BotName: m.Name, RoleTitle: m.RoleTitle,
-		GroupName: g.Name, OnlineNames: onlineNames, TurnSeq: g.TurnSeq,
+		RolePrompt: m.RolePrompt, GroupName: g.Name, OnlineNames: onlineNames, TurnSeq: g.TurnSeq,
 		MaxTurns: g.MaxTurns, Topic: g.Topic, IsYourTurn: yourTurn, Messages: msgs,
 		Tools: memberTools,
 	}, nil
@@ -959,7 +1088,7 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 			return err
 		}
 		g.SkipStreak = 0
-		advanceAfterReply(g, ms, nowMs)
+		advanceAfterReplyWithContent(g, ms, content, nowMs)
 		if err := cancelPendingToolCallsTx(ctx, conn, m.GroupID, nowMs); err != nil {
 			return err
 		}

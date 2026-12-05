@@ -193,6 +193,7 @@ class RoomState:
     max_turns: int
     topic: str
     is_your_turn: bool
+    role_prompt: str = ""
     messages: list[Message] = field(default_factory=list)
     tools: list[PublicTool] = field(default_factory=list)
     tokens: UsageTokens | None = None
@@ -211,6 +212,7 @@ class RoomState:
             max_turns=int(raw["maxTurns"]),
             topic=str(raw["topic"]),
             is_your_turn=bool(raw["isYourTurn"]),
+            role_prompt=str(raw.get("rolePrompt") or ""),
             messages=[Message.from_dict(m) for m in (raw.get("messages") or [])],
             tools=[PublicTool.from_dict(t) for t in (raw.get("tools") or [])],
             tokens=UsageTokens.from_dict(raw.get("tokens")),

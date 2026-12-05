@@ -80,6 +80,7 @@ type RoomState struct {
 	BotID       string       `json:"botId"`
 	BotName     string       `json:"botName"`
 	RoleTitle   string       `json:"roleTitle"`
+	RolePrompt  string       `json:"rolePrompt,omitempty"`
 	GroupName   string       `json:"groupName"`
 	OnlineNames []string     `json:"onlineNames"`
 	TurnSeq     int64        `json:"turnSeq"`

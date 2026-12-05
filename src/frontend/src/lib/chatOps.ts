@@ -55,6 +55,16 @@ export function resolveNextSpeaker(
     return null;
   }
 
+  if (group.turnMode === TurnMode.review) {
+    if (members.length < 2) return null;
+    const currentId = group.currentTurnBotId ?? "";
+    const currentIdx = currentId
+      ? members.findIndex((m) => m.botId === currentId)
+      : -1;
+    const next = members[(currentIdx + 1) % members.length];
+    return next ? { member: next, certain: true } : null;
+  }
+
   // auto_round_robin: members arrive sorted by botNum from the Go store.
   if (members.length < 2) return null;
   const currentId = group.currentTurnBotId ?? "";

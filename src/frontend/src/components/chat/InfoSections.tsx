@@ -42,6 +42,11 @@ const MODES: { mode: TurnMode; label: string; hint: string }[] = [
     label: "جولة بعد رسالة القائد + منشن @",
     hint: "Leader + @Mention: يتحدث من تذكره بـ @ بعد رسالتك",
   },
+  {
+    mode: TurnMode.review,
+    label: "تدفق المراجعة (Review Flow)",
+    hint: "Review Flow: كاتب ← مراجع ← معتمِد في دورات حتى الاعتماد أو بلوغ الحد",
+  },
 ];
 
 export function TurnModeSection({ group }: { group: Group }) {

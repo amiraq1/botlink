@@ -35,6 +35,11 @@
     "roleTitle": {
       "type": "string"
     },
+    "rolePrompt": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Optional per-member role instructions configured by the admin (omitted when empty)."
+    },
     "groupName": {
       "type": "string"
     },
