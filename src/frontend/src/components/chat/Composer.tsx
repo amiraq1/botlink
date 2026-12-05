@@ -290,7 +290,7 @@ const Composer = forwardRef<
             </div>
           ) : null}
 
-          <div className="flex items-end gap-1.5 rounded-full border border-border bg-elevated/50 p-1.5 transition-[border-color,box-shadow] duration-fast focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
+          <div className="flex items-end gap-1.5 rounded-full border border-border bg-elevated/50 p-1.5 transition-[border-color,box-shadow] duration-fast focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/60">
             <input
               ref={inputRef}
               value={text}

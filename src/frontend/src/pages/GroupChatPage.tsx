@@ -224,7 +224,7 @@ function ChatSearchBar({
             data-ocid="groupchat.search_input"
             aria-label="بحث بكلمة مفتاحية"
             placeholder="ابحث في الرسائل…"
-            className="admin-input h-9 w-full ps-9 pe-3 text-sm outline-none focus-visible:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/20"
+            className="admin-input h-9 w-full ps-9 pe-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/60"
           />
         </div>
 
@@ -238,7 +238,7 @@ function ChatSearchBar({
           }
           data-ocid="groupchat.search_sender"
           aria-label="تصفية حسب المرسل"
-          className="admin-input h-9 min-w-[8.5rem] px-3 text-xs font-medium outline-none focus-visible:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/20"
+          className="admin-input h-9 min-w-[8.5rem] px-3 text-xs font-medium outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           <option value="all">كل المرسلين</option>
           <option value="leader">القائد فقط</option>

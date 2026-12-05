@@ -68,7 +68,7 @@ export default function MemberToolsSection({
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-secondary/30 p-2.5">
       <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-        <Wrench className="size-3.5 text-primary" />
+        <Wrench aria-hidden="true" className="size-3.5 text-primary" />
         <span>الأدوات المتاحة للبوت</span>
       </div>
 
@@ -118,7 +118,8 @@ export default function MemberToolsSection({
                           Number(e.target.value),
                         )
                       }
-                      className="admin-input h-6 w-12 px-1 text-center font-mono text-xs"
+                      aria-label={`الحد الأقصى لاستدعاءات ${tool.name} في كل دور`}
+                      className="admin-input h-8 w-14 px-1 text-center font-mono text-xs"
                       title="الحد الأقصى للاستدعاءات في كل دور"
                     />
                   </div>
@@ -129,6 +130,11 @@ export default function MemberToolsSection({
                   disabled={!tool.enabled || setMemberToolMutation.isPending}
                   onCheckedChange={() =>
                     handleToggle(tool.id, isAssigned, maxCalls)
+                  }
+                  aria-label={
+                    isAssigned
+                      ? `إلغاء تفعيل ${tool.name} للبوت`
+                      : `تفعيل ${tool.name} للبوت`
                   }
                   title={
                     isAssigned

@@ -27,7 +27,10 @@ export default function GroupMembersPanel({
           </span>
         </h2>
         <span className="flex items-center gap-1.5 text-2xs text-success">
-          <span className="size-1.5 rounded-full bg-success" />
+          <span
+            aria-hidden="true"
+            className="size-1.5 rounded-full bg-success"
+          />
           {formatNumberAr(online)} متصل
         </span>
       </header>
@@ -60,7 +63,7 @@ export default function GroupMembersPanel({
                 <p className="flex items-center gap-1 truncate text-xs font-bold text-foreground">
                   <bdi>{member.name}</bdi>
                   {member.isMock ? (
-                    <span className="rounded-sm bg-secondary px-1 text-[9px] font-semibold text-muted-foreground">
+                    <span className="rounded-sm bg-secondary px-1 text-2xs font-semibold text-muted-foreground">
                       تجريبي
                     </span>
                   ) : null}
