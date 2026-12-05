@@ -13,6 +13,7 @@ import {
   formatClockAr,
   formatNumberAr,
   groupStatusLabelAr,
+  isMemberInCooldown,
   isMemberOnline,
   turnModeLabelAr,
 } from "@/lib/convert";
@@ -36,6 +37,7 @@ export interface NextSpeakerResult {
 export function resolveNextSpeaker(
   group: Group,
   members: readonly MemberView[],
+  nowMs = Date.now(),
 ): NextSpeakerResult | null {
   if (
     group.status !== GroupStatus.running ||
@@ -77,19 +79,70 @@ export function resolveNextSpeaker(
     : -1;
   const start = currentIdx >= 0 ? (currentIdx + 1) % members.length : 0;
 
+  const candidates: MemberView[] = [];
+  let afterMember: MemberView | undefined;
+  let anyHealthy = false;
   for (let k = 0; k < members.length; k += 1) {
     const candidate = members[(start + k) % members.length];
-    if (candidate.botId !== currentId && isMemberOnline(candidate)) {
-      return {
-        member: candidate,
-        certain: candidate.isMock,
-      };
+    if (candidate.botId === currentId) {
+      afterMember = candidate;
+      continue;
+    }
+    if (!isMemberInCooldown(candidate, nowMs)) {
+      anyHealthy = true;
+    }
+    candidates.push(candidate);
+  }
+  if (candidates.length === 0) return null;
+  if (
+    !anyHealthy &&
+    afterMember &&
+    !isMemberInCooldown(afterMember, nowMs) &&
+    isMemberOnline(afterMember)
+  ) {
+    return { member: afterMember, certain: afterMember.isMock };
+  }
+
+  const latencyTier = (m: MemberView) =>
+    (m.responseCount ?? 0) > 0 && (m.avgLatencyMs ?? 0) > 0
+      ? Math.floor((m.avgLatencyMs ?? 0) / 10_000)
+      : 0;
+
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    const c = candidates[i];
+    if (!anyHealthy) {
+      if (isMemberOnline(c) !== isMemberOnline(best)) {
+        if (isMemberOnline(c)) best = c;
+      } else if ((c.cooldownUntil ?? 0) < (best.cooldownUntil ?? 0)) {
+        best = c;
+      }
+      continue;
+    }
+    const cCool = isMemberInCooldown(c, nowMs);
+    const bCool = isMemberInCooldown(best, nowMs);
+    if (cCool !== bCool) {
+      if (!cCool) best = c;
+      continue;
+    }
+    const cOn = isMemberOnline(c);
+    const bOn = isMemberOnline(best);
+    if (cOn !== bOn) {
+      if (cOn) best = c;
+      continue;
+    }
+    if (latencyTier(c) < latencyTier(best)) {
+      best = c;
     }
   }
 
-  const fallback = members[start];
-  if (!fallback || fallback.botId === currentId) return null;
-  return { member: fallback, certain: false };
+  return {
+    member: best,
+    certain:
+      isMemberOnline(best) && !isMemberInCooldown(best, nowMs)
+        ? best.isMock
+        : false,
+  };
 }
 
 /** Formats elapsed wait time since `turnStartedAt` as `mm:ss` (or `hh:mm:ss`). */

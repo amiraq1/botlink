@@ -854,8 +854,9 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 	fmt.Fprintf(&b, "|%d|%d|%d|%d|", d.Group.MockDelaySec, d.Group.TurnStartedAt,
 		d.Group.SkipStreak, d.Group.UpdatedAt)
 	for _, m := range d.Members {
-		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%s|", m.BotID, m.Name, m.RoleTitle,
-			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online, m.AgentToken)
+		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%d:%d:%d:%s:%s|", m.BotID, m.Name, m.RoleTitle,
+			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online,
+			m.ConsecutiveFailures, m.AvgLatencyMs, m.CooldownUntil, m.CooldownReason, m.AgentToken)
 	}
 	fmt.Fprintf(&b, "%t|%d|", d.HasMore, len(d.Messages))
 	if n := len(d.Messages); n > 0 {

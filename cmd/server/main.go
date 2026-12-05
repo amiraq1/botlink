@@ -130,6 +130,24 @@ func main() {
 	}
 	defer st.Close()
 
+	cooldownThreshold := store.DefaultCooldownThreshold
+	if raw := os.Getenv("COOLDOWN_FAILURE_THRESHOLD"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1 {
+			logger.Fatal("COOLDOWN_FAILURE_THRESHOLD must be a positive integer")
+		}
+		cooldownThreshold = n
+	}
+	cooldownDurationSec := store.DefaultCooldownDurationSec
+	if raw := os.Getenv("COOLDOWN_DURATION_SEC"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1 {
+			logger.Fatal("COOLDOWN_DURATION_SEC must be a positive integer")
+		}
+		cooldownDurationSec = n
+	}
+	st.SetCooldownPolicy(cooldownThreshold, cooldownDurationSec)
+
 	initNow := time.Now().UnixMilli()
 	if err := st.CancelAllPendingToolCalls(context.Background(), initNow); err != nil {
 		logger.Printf("warning: cleanup orphan pending tool calls: %v", err)

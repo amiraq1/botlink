@@ -1193,10 +1193,52 @@ func markRunTerminal(ctx context.Context, conn *sql.Conn, runID int64, status, c
 }
 
 // FailAgentRun records a provider or transport failure. A run that was already
-// cancelled or interrupted is left untouched.
+// cancelled or interrupted is left untouched. When repeated failures push the
+// agent into cooldown during an active auto_round_robin turn, the turn rotates
+// immediately so healthy peers do not wait for the full turn timeout.
 func (s *Store) FailAgentRun(ctx context.Context, runID int64, code, msg string, nowMs int64) error {
 	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		return markRunTerminal(ctx, conn, runID, AgentRunFailed, code, msg, nowMs)
+		r, err := loadAgentRun(ctx, conn, runID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if r.Status != AgentRunQueued && r.Status != AgentRunRunning {
+			return nil
+		}
+		if err := markRunTerminal(ctx, conn, runID, AgentRunFailed, code, msg, nowMs); err != nil {
+			return err
+		}
+		enteredCooldown, err := recordMemberFailureTx(ctx, conn, s.cooldownThreshold, s.cooldownDurationMs,
+			r.GroupID, r.BotID, "فشل المزود: "+code, nowMs)
+		if err != nil {
+			return err
+		}
+		if !enteredCooldown {
+			return nil
+		}
+		g, err := loadGroup(ctx, conn, r.GroupID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if g.Status == "running" && g.TurnMode == "auto_round_robin" &&
+			g.TurnEpoch == r.TurnEpoch && g.CurrentTurnBotID != nil && *g.CurrentTurnBotID == r.BotID {
+			ms, err := s.loadMembersLive(ctx, conn, r.GroupID, nowMs)
+			if err != nil {
+				return err
+			}
+			if err := cancelPendingToolCallsTx(ctx, conn, r.GroupID, nowMs); err != nil {
+				return err
+			}
+			advanceAfterSkip(g, ms, nowMs)
+			return s.saveGroup(ctx, conn, g)
+		}
+		return nil
 	})
 }
 
@@ -1527,6 +1569,9 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 			Content: content, CreatedAt: nowMs,
 		})
 		if err != nil {
+			return err
+		}
+		if err := recordMemberSuccessTx(ctx, conn, r.GroupID, m.BotID, g.TurnStartedAt, nowMs); err != nil {
 			return err
 		}
 		ms, err := s.loadMembersLive(ctx, conn, r.GroupID, nowMs)

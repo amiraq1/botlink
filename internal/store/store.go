@@ -29,12 +29,14 @@ const (
 	// OnlineWindowMs mirrors groups.mo onlineWindowNs (45 seconds).
 	OnlineWindowMs = int64(45_000)
 
-	DefaultGroupName        = "فريق البوتات"
-	DefaultGroupDescription = "مجموعة خاصة لتنسيق المهام وتطوير المشاريع"
-	DefaultMaxTurns         = int64(20)
-	DefaultMockDelaySec     = int64(12)
-	DefaultTurnTimeoutSec   = int64(90)
-	MaxRolePromptRunes      = 1000
+	DefaultGroupName           = "فريق البوتات"
+	DefaultGroupDescription    = "مجموعة خاصة لتنسيق المهام وتطوير المشاريع"
+	DefaultMaxTurns            = int64(20)
+	DefaultMockDelaySec        = int64(12)
+	DefaultTurnTimeoutSec      = int64(90)
+	DefaultCooldownThreshold   = int64(2)
+	DefaultCooldownDurationSec = int64(180)
+	MaxRolePromptRunes         = 1000
 )
 
 var (
@@ -139,13 +141,19 @@ type Member struct {
 	// IsManaged marks a member managed via managed_agents (enabled or disabled).
 	// ManagedEnabled tracks whether that managed agent is enabled so disabled
 	// managed agents do not count as automatically online for turn routing.
-	IsManaged      bool   `json:"isManaged"`
-	ManagedEnabled bool   `json:"-"`
-	AgentToken     string `json:"agentToken"`
-	TokenHash      string `json:"-"`
-	TokenEnc       string `json:"-"`
-	LastSeenAt     int64  `json:"lastSeenAt"`
-	Online         bool   `json:"online"`
+	IsManaged           bool   `json:"isManaged"`
+	ManagedEnabled      bool   `json:"-"`
+	AgentToken          string `json:"agentToken"`
+	TokenHash           string `json:"-"`
+	TokenEnc            string `json:"-"`
+	LastSeenAt          int64  `json:"lastSeenAt"`
+	Online              bool   `json:"online"`
+	ConsecutiveFailures int64  `json:"consecutiveFailures"`
+	LastLatencyMs       int64  `json:"lastLatencyMs"`
+	AvgLatencyMs        int64  `json:"avgLatencyMs"`
+	ResponseCount       int64  `json:"responseCount"`
+	CooldownUntil       int64  `json:"cooldownUntil"`
+	CooldownReason      string `json:"cooldownReason,omitempty"`
 }
 
 type Message struct {
@@ -262,7 +270,9 @@ type Store struct {
 	onChange     func(int64)
 	onToolCancel func([]int64)
 
-	turnTimeoutMs int64
+	turnTimeoutMs      int64
+	cooldownThreshold  int64
+	cooldownDurationMs int64
 }
 
 // SetEncryptionKey sets the AES-256-GCM encryption key used for securing agent tokens at rest.
@@ -277,7 +287,7 @@ func (s *Store) key() []byte {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 12
+const CurrentSchemaVersion = 13
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -357,14 +367,16 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	s := &Store{
-		dbPath:        path,
-		db:            db,
-		presence:      map[string]presenceEntry{},
-		botSeen:       map[int64]map[string]int64{},
-		presenceCh:    make(chan presenceTouch, presenceQueueSize),
-		presenceStop:  make(chan struct{}),
-		lastPruneMs:   time.Now().UnixMilli(),
-		turnTimeoutMs: DefaultTurnTimeoutSec * 1000,
+		dbPath:             path,
+		db:                 db,
+		presence:           map[string]presenceEntry{},
+		botSeen:            map[int64]map[string]int64{},
+		presenceCh:         make(chan presenceTouch, presenceQueueSize),
+		presenceStop:       make(chan struct{}),
+		lastPruneMs:        time.Now().UnixMilli(),
+		turnTimeoutMs:      DefaultTurnTimeoutSec * 1000,
+		cooldownThreshold:  DefaultCooldownThreshold,
+		cooldownDurationMs: DefaultCooldownDurationSec * 1000,
 	}
 	if len(encryptionKey) > 0 && len(encryptionKey[0]) >= 32 {
 		s.SetEncryptionKey(encryptionKey[0])
@@ -615,6 +627,25 @@ func (s *Store) MemberExistsByToken(ctx context.Context, token string) (bool, er
 func (s *Store) SetTurnTimeout(seconds int64) {
 	if seconds > 0 {
 		s.turnTimeoutMs = seconds * 1000
+	}
+}
+
+// SetCooldownPolicy configures consecutive failures/timeouts before a member
+// enters automatic cooldown and how long (in seconds) that cooldown lasts.
+func (s *Store) SetCooldownPolicy(threshold, durationSec int64) {
+	if threshold >= 1 {
+		s.cooldownThreshold = threshold
+	}
+	if durationSec >= 1 {
+		s.cooldownDurationMs = durationSec * 1000
+	}
+}
+
+// SetCooldownDurationMs sets cooldown duration with millisecond precision
+// (intended for deterministic unit tests and benchmarks).
+func (s *Store) SetCooldownDurationMs(durationMs int64) {
+	if durationMs >= 1 {
+		s.cooldownDurationMs = durationMs
 	}
 }
 
@@ -1112,6 +1143,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
 				return err
 			},
 		},
+		{
+			version: 13,
+			name:    "013_member_health_and_cooldown",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				cols := [][2]string{
+					{"consecutive_failures", "INTEGER NOT NULL DEFAULT 0"},
+					{"last_latency_ms", "INTEGER NOT NULL DEFAULT 0"},
+					{"avg_latency_ms", "INTEGER NOT NULL DEFAULT 0"},
+					{"response_count", "INTEGER NOT NULL DEFAULT 0"},
+					{"cooldown_until", "INTEGER NOT NULL DEFAULT 0"},
+					{"cooldown_reason", "TEXT NOT NULL DEFAULT ''"},
+				}
+				for _, c := range cols {
+					if _, err := ensureConnColumn(ctx, conn, "bot_members", c[0], c[1]); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1161,6 +1212,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
 		return err
 	}
 	if err := s.ensureColumn(ctx, "bot_members", "role_prompt", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "last_latency_ms", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "avg_latency_ms", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "response_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "cooldown_until", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "bot_members", "cooldown_reason", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 
@@ -1668,6 +1737,8 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 	rows, err := q.QueryContext(ctx,
 		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock,
 		        b.token_hash, b.token_enc, b.last_seen_at,
+		        b.consecutive_failures, b.last_latency_ms, b.avg_latency_ms, b.response_count,
+		        b.cooldown_until, b.cooldown_reason,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
 		        COALESCE(ma.enabled, 0)
 		 FROM bot_members b
@@ -1684,7 +1755,9 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 		var isManaged int
 		var managedEnabled int
 		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
-			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt, &isManaged, &managedEnabled); err != nil {
+			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt,
+			&m.ConsecutiveFailures, &m.LastLatencyMs, &m.AvgLatencyMs, &m.ResponseCount,
+			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
@@ -1712,6 +1785,8 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT b.group_id, b.bot_id, b.name, b.role_title, b.role_prompt, b.accent_color, b.is_mock, b.last_seen_at,
+		        b.consecutive_failures, b.last_latency_ms, b.avg_latency_ms, b.response_count,
+		        b.cooldown_until, b.cooldown_reason,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
 		        COALESCE(ma.enabled, 0)
 		 FROM bot_members b
@@ -1728,7 +1803,9 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 		var isManaged int
 		var managedEnabled int
 		if err := rows.Scan(&m.GroupID, &m.BotID, &m.Name, &m.RoleTitle, &m.RolePrompt, &m.AccentColor,
-			&isMock, &m.LastSeenAt, &isManaged, &managedEnabled); err != nil {
+			&isMock, &m.LastSeenAt,
+			&m.ConsecutiveFailures, &m.LastLatencyMs, &m.AvgLatencyMs, &m.ResponseCount,
+			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0

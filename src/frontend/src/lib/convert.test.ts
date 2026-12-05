@@ -5,6 +5,9 @@ import {
   TOOL_CALL_PAYLOAD_TEMPLATE,
   buildAgentPrompt,
   buildToolCallPayloadExample,
+  formatCooldownRemainingAr,
+  formatLatencyAr,
+  isMemberInCooldown,
   resolveMemberRoomAccess,
   turnModeHintAr,
   turnModeLabelAr,
@@ -169,4 +172,13 @@ test("turnModeLabelAr and turnModeHintAr cover review and parallel modes", () =>
   assert.equal(turnModeLabelAr(TurnMode.parallel), "التوازي (Parallel)");
   assert.ok(turnModeHintAr(TurnMode.review).includes("مراجع"));
   assert.ok(turnModeHintAr(TurnMode.parallel).includes("بالتوازي"));
+});
+
+test("cooldown and latency helpers format Arabic status accurately", () => {
+  const now = 100_000;
+  assert.equal(isMemberInCooldown({ cooldownUntil: now + 5_000 }, now), true);
+  assert.equal(isMemberInCooldown({ cooldownUntil: now }, now), false);
+  assert.equal(formatCooldownRemainingAr(now + 45_000, now), "٤٥ث");
+  assert.equal(formatCooldownRemainingAr(now + 125_000, now), "٢د ٥ث");
+  assert.equal(formatLatencyAr(120), "١٢٠ م.ث");
 });
