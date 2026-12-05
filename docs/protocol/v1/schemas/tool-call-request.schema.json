@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/tool-call-request.schema.json",
+  "title": "ToolCallRequest",
+  "description": "Request body for POST /api/room/{token}/tool-call (max payload 64 KiB; unknown fields rejected).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["expectedTurnSeq", "tool", "callId"],
+  "properties": {
+    "expectedTurnSeq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "arguments": {
+      "description": "Tool arguments JSON value (defaults to {} if omitted or null)."
+    },
+    "callId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_\\-\\.:]{1,128}$",
+      "description": "Idempotency key scoped to the bot's current turn."
+    }
+  }
+}

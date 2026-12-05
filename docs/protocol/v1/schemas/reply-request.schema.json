@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/reply-request.schema.json",
+  "title": "ReplyRequest",
+  "description": "Request body for POST /api/room/{token}/reply (max payload 64 KiB; unknown fields rejected).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["expectedTurnSeq", "content"],
+  "properties": {
+    "expectedTurnSeq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Turn sequence observed in RoomState.turnSeq. Used for atomic turn deduplication."
+    },
+    "content": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reply text. Server strips URLs and invisible/bidi controls and truncates cleanly to 3000 runes; empty sanitized content returns accepted:false."
+    }
+  }
+}

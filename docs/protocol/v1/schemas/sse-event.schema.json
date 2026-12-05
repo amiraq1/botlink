@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/sse-event.schema.json",
+  "title": "RoomSSEEventData",
+  "description": "JSON payload carried in SSE 'data:' lines for event: ready and event: change on GET /api/room/{token}/events. Never carries tokens or message text.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["group"],
+  "properties": {
+    "group": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

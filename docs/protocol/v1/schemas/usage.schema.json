@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/usage.schema.json",
+  "title": "UsageMetadata",
+  "description": "Optional, forward-compatible token and cost accounting fields planned for Phase 3. Current v0.1.0 room endpoints omit these fields; v1 SDK clients must tolerate their absence or presence.",
+  "$defs": {
+    "UsageTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional token usage counts associated with a message, turn, or room summary (Phase 3 forward-compatible).",
+      "properties": {
+        "promptTokens": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "completionTokens": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "totalTokens": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      }
+    },
+    "UsageCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional monetary cost accounting expressed in micro-units of currency (1/1,000,000) (Phase 3 forward-compatible).",
+      "properties": {
+        "costMicros": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "estCostMicros": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "currency": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "costBasis": {
+          "type": ["string", "null"],
+          "enum": ["none", "estimate", "usage", null]
+        },
+        "costConfirmed": {
+          "type": ["boolean", "null"]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/room-state.schema.json",
+  "title": "RoomState",
+  "description": "Public agent-room snapshot returned by GET /api/room/{token}. Never exposes agent tokens or admin credentials.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "botId",
+    "botName",
+    "roleTitle",
+    "groupName",
+    "onlineNames",
+    "turnSeq",
+    "maxTurns",
+    "topic",
+    "isYourTurn",
+    "messages",
+    "tools"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["running", "waiting_for_leader", "paused", "completed", "stopped"]
+    },
+    "botId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "botName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "roleTitle": {
+      "type": "string"
+    },
+    "groupName": {
+      "type": "string"
+    },
+    "onlineNames": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "turnSeq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic turn counter. When status is 'completed', turnSeq may equal maxTurns + 1."
+    },
+    "maxTurns": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "topic": {
+      "type": "string"
+    },
+    "isYourTurn": {
+      "type": "boolean"
+    },
+    "messages": {
+      "type": "array",
+      "maxItems": 15,
+      "description": "Up to 15 most recent messages, ordered oldest first.",
+      "items": { "$ref": "./message.schema.json" }
+    },
+    "tools": {
+      "type": "array",
+      "items": { "$ref": "./public-tool.schema.json" }
+    },
+    "tokens": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageTokens" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible cumulative or turn token usage (Phase 3)."
+    },
+    "cost": {
+      "oneOf": [
+        { "$ref": "./usage.schema.json#/$defs/UsageCost" },
+        { "type": "null" }
+      ],
+      "description": "Optional forward-compatible cumulative or turn cost metadata (Phase 3)."
+    }
+  }
+}
