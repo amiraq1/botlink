@@ -3,42 +3,14 @@ import GroupIntroCard from "@/components/chat/GroupIntroCard";
 import MessageBubble from "@/components/chat/MessageBubble";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import type { GroupDetail, Message } from "@/lib/api";
+import type { GroupDetail, Message, MessageId } from "@/lib/api";
 import { GroupStatus } from "@/lib/api";
-import { dayKey, formatDayDividerAr, isMemberOnline } from "@/lib/convert";
-import { isLongGap } from "@/lib/messageGap";
+import { buildStreamItems } from "@/lib/chatStream";
+import { isMemberOnline } from "@/lib/convert";
 import { ArrowDown, Info, MessageCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const PIN_THRESHOLD_PX = 80;
-
-interface StreamItem {
-  key: string;
-  divider?: string;
-  message?: Message;
-  index: number;
-}
-
-/** Interleaves date/time dividers when the day changes or a long gap passes. */
-function buildItems(messages: Message[]): StreamItem[] {
-  const items: StreamItem[] = [];
-  let previous: Message | undefined;
-  messages.forEach((message, i) => {
-    const newDay =
-      !previous || dayKey(previous.createdAt) !== dayKey(message.createdAt);
-    const longGap = isLongGap(previous?.createdAt, message.createdAt);
-    if (newDay || longGap) {
-      items.push({
-        key: `divider-${message.id}`,
-        divider: formatDayDividerAr(message.createdAt),
-        index: i,
-      });
-    }
-    items.push({ key: `message-${message.id}`, message, index: i + 1 });
-    previous = message;
-  });
-  return items;
-}
 
 function TypingBubble({
   name,
@@ -83,9 +55,17 @@ function TypingBubble({
 export default function MessageStream({
   detail,
   onOpenInfo,
+  highlightedIds,
+  canQuote = true,
+  onQuote,
+  onToggleHighlight,
 }: {
   detail: GroupDetail;
   onOpenInfo: () => void;
+  highlightedIds?: ReadonlySet<MessageId>;
+  canQuote?: boolean;
+  onQuote?: (message: Message) => void;
+  onToggleHighlight?: (messageId: MessageId) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -124,7 +104,20 @@ export default function MessageStream({
     };
   }, [detail.messages.length, scrollToEnd]);
 
-  const items = useMemo(() => buildItems(detail.messages), [detail.messages]);
+  const items = useMemo(
+    () => buildStreamItems(detail.messages, detail.members.length),
+    [detail.messages, detail.members.length],
+  );
+
+  const mentionMembers = useMemo(
+    () =>
+      detail.members.map((m) => ({
+        botId: m.botId,
+        name: m.name,
+        accentColor: m.accentColor,
+      })),
+    [detail.members],
+  );
 
   const current =
     detail.group.status === GroupStatus.running
@@ -166,21 +159,51 @@ export default function MessageStream({
               }
             />
           ) : (
-            items.map((item) =>
-              item.message ? (
+            items.map((item) => {
+              if (item.kind === "date_divider") {
+                return (
+                  <div key={item.key} className="flex justify-center py-1">
+                    <span className="bubble-system px-3 py-1 text-2xs">
+                      {item.label}
+                    </span>
+                  </div>
+                );
+              }
+              if (item.kind === "round_divider") {
+                return (
+                  <div
+                    key={item.key}
+                    data-ocid="groupchat.round_divider"
+                    className="flex items-center gap-3 py-1"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-px flex-1 bg-border-subtle"
+                    />
+                    <span className="text-2xs font-medium text-muted-foreground">
+                      {item.label}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="h-px flex-1 bg-border-subtle"
+                    />
+                  </div>
+                );
+              }
+              return (
                 <MessageBubble
                   key={item.key}
                   message={item.message}
                   index={item.index}
+                  grouped={item.grouped}
+                  members={mentionMembers}
+                  highlighted={highlightedIds?.has(item.message.id) ?? false}
+                  canQuote={canQuote}
+                  onQuote={onQuote}
+                  onToggleHighlight={onToggleHighlight}
                 />
-              ) : (
-                <div key={item.key} className="flex justify-center py-1">
-                  <span className="bubble-system px-3 py-1 text-2xs">
-                    {item.divider}
-                  </span>
-                </div>
-              ),
-            )
+              );
+            })
           )}
           {current ? (
             <TypingBubble
