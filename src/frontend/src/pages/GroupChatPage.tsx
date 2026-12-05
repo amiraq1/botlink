@@ -20,18 +20,37 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useGroupDetail } from "@/hooks/useAdminQueries";
 import { useGroupEvents } from "@/hooks/useLiveEvents";
 import type { GroupDetail, Message, MessageId } from "@/lib/api";
+import {
+  type ChatFilter,
+  EMPTY_CHAT_FILTER,
+  type SenderFilter,
+  applyChatFilter,
+  isChatFilterActive,
+} from "@/lib/chatOps";
 import { formatQuoteForComposer } from "@/lib/chatStream";
 import { formatNumberAr, parseGroupId } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronUp,
   MessageSquare,
   MessagesSquare,
   RefreshCw,
+  RotateCcw,
+  Search,
   Users,
+  X,
 } from "lucide-react";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 function NotFound() {
   return (
@@ -149,6 +168,152 @@ function TabButton({
   );
 }
 
+function ChatSearchBar({
+  detail,
+  filter,
+  onChangeFilter,
+  matchCount,
+  activeIndex,
+  onPrev,
+  onNext,
+  onClear,
+  onClose,
+}: {
+  detail: GroupDetail;
+  filter: ChatFilter;
+  onChangeFilter: (next: ChatFilter) => void;
+  matchCount: number;
+  activeIndex: number;
+  onPrev: () => void;
+  onNext: () => void;
+  onClear: () => void;
+  onClose: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const active = isChatFilterActive(filter);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const navBtn =
+    "inline-flex min-h-9 min-w-9 items-center justify-center rounded-full border border-border bg-secondary/70 text-foreground-secondary transition-colors duration-fast hover:border-border-strong hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40";
+
+  return (
+    <section
+      aria-label="بحث وتصفية المحادثة"
+      data-ocid="groupchat.search_bar"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+      className="shrink-0 border-b border-border bg-surface/85 px-3 py-2 md:px-6"
+    >
+      <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2">
+        <div className="relative flex min-w-[11rem] flex-1 items-center">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute start-3 size-4 text-muted-foreground"
+          />
+          <input
+            ref={inputRef}
+            type="search"
+            value={filter.query}
+            onChange={(e) =>
+              onChangeFilter({ ...filter, query: e.target.value })
+            }
+            data-ocid="groupchat.search_input"
+            aria-label="بحث بكلمة مفتاحية"
+            placeholder="ابحث في الرسائل…"
+            className="admin-input h-9 w-full ps-9 pe-3 text-sm outline-none focus-visible:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/20"
+          />
+        </div>
+
+        <select
+          value={filter.sender}
+          onChange={(e) =>
+            onChangeFilter({
+              ...filter,
+              sender: e.target.value as SenderFilter,
+            })
+          }
+          data-ocid="groupchat.search_sender"
+          aria-label="تصفية حسب المرسل"
+          className="admin-input h-9 min-w-[8.5rem] px-3 text-xs font-medium outline-none focus-visible:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/20"
+        >
+          <option value="all">كل المرسلين</option>
+          <option value="leader">القائد فقط</option>
+          {detail.members.map((m) => (
+            <option key={m.botId} value={`bot:${m.botId}`}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center gap-1.5">
+          {active ? (
+            <span
+              data-ocid="groupchat.search_count"
+              aria-live="polite"
+              className="min-w-12 text-center font-mono text-xs text-foreground-secondary tabular"
+            >
+              {matchCount > 0
+                ? `${formatNumberAr(activeIndex + 1)}/${formatNumberAr(matchCount)}`
+                : "٠/٠"}
+            </span>
+          ) : null}
+
+          <button
+            type="button"
+            data-ocid="groupchat.search_prev_button"
+            onClick={onPrev}
+            disabled={matchCount === 0}
+            aria-label="النتيجة السابقة"
+            className={navBtn}
+          >
+            <ChevronUp aria-hidden="true" className="size-4" />
+          </button>
+          <button
+            type="button"
+            data-ocid="groupchat.search_next_button"
+            onClick={onNext}
+            disabled={matchCount === 0}
+            aria-label="النتيجة التالية"
+            className={navBtn}
+          >
+            <ChevronDown aria-hidden="true" className="size-4" />
+          </button>
+
+          {active ? (
+            <button
+              type="button"
+              data-ocid="groupchat.search_clear_button"
+              onClick={() => {
+                onClear();
+                inputRef.current?.focus();
+              }}
+              aria-label="مسح الفلتر"
+              className={cn(navBtn, "gap-1 px-2.5 text-xs font-semibold")}
+            >
+              <RotateCcw aria-hidden="true" className="size-3.5" />
+              <span>مسح</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            data-ocid="groupchat.search_close_button"
+            onClick={onClose}
+            aria-label="إغلاق شريط البحث"
+            className={navBtn}
+          >
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Chat({
   detail,
   live,
@@ -168,9 +333,53 @@ function Chat({
   const [highlightedIds, setHighlightedIds] = useState<ReadonlySet<MessageId>>(
     () => new Set(),
   );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filter, setFilter] = useState<ChatFilter>(EMPTY_CHAT_FILTER);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [activeMatchTick, setActiveMatchTick] = useState(0);
   const composerRef = useRef<ComposerHandle>(null);
   const controls = useGroupControls(detail.group.id, detail.group.status);
   const openInfo = () => setInfoOpen(true);
+
+  const filterActive = isChatFilterActive(filter);
+  const { filteredMessages, matchedIds } = useMemo(
+    () => applyChatFilter(detail.messages, filter),
+    [detail.messages, filter],
+  );
+
+  const clampedMatchIndex =
+    matchedIds.length > 0
+      ? Math.min(activeMatchIndex, matchedIds.length - 1)
+      : 0;
+  const activeMatchId =
+    filterActive && matchedIds.length > 0
+      ? matchedIds[clampedMatchIndex]
+      : null;
+
+  const handleChangeFilter = useCallback((next: ChatFilter) => {
+    setFilter(next);
+    setActiveMatchIndex(0);
+    setActiveMatchTick((t) => (isChatFilterActive(next) ? t + 1 : t));
+  }, []);
+
+  const handleClearFilter = useCallback(() => {
+    setFilter(EMPTY_CHAT_FILTER);
+    setActiveMatchIndex(0);
+  }, []);
+
+  const handlePrevMatch = useCallback(() => {
+    if (matchedIds.length === 0) return;
+    setActiveMatchIndex(
+      (idx) => (idx - 1 + matchedIds.length) % matchedIds.length,
+    );
+    setActiveMatchTick((t) => t + 1);
+  }, [matchedIds.length]);
+
+  const handleNextMatch = useCallback(() => {
+    if (matchedIds.length === 0) return;
+    setActiveMatchIndex((idx) => (idx + 1) % matchedIds.length);
+    setActiveMatchTick((t) => t + 1);
+  }, [matchedIds.length]);
 
   const handleQuote = useCallback((message: Message) => {
     composerRef.current?.insertQuote(formatQuoteForComposer(message));
@@ -194,6 +403,12 @@ function Chat({
         detail={detail}
         controls={controls}
         connected={live}
+        searchOpen={searchOpen}
+        searchActive={filterActive}
+        onToggleSearch={() => {
+          setSearchOpen((open) => !open);
+          setMobileView("chat");
+        }}
         onOpenInfo={openInfo}
         onOpenControls={() => setControlsOpen(true)}
       />
@@ -246,8 +461,30 @@ function Chat({
               mobileView === "members" && "hidden xl:flex",
             )}
           >
+            {searchOpen ? (
+              <ChatSearchBar
+                detail={detail}
+                filter={filter}
+                onChangeFilter={handleChangeFilter}
+                matchCount={matchedIds.length}
+                activeIndex={clampedMatchIndex}
+                onPrev={handlePrevMatch}
+                onNext={handleNextMatch}
+                onClear={handleClearFilter}
+                onClose={() => {
+                  setSearchOpen(false);
+                  handleClearFilter();
+                }}
+              />
+            ) : null}
             <MessageStream
               detail={detail}
+              messages={filteredMessages}
+              filterActive={filterActive}
+              searchQuery={filter.query}
+              activeMatchId={activeMatchId}
+              activeMatchTick={activeMatchTick}
+              onClearFilter={handleClearFilter}
               onOpenInfo={openInfo}
               highlightedIds={highlightedIds}
               canQuote={!controls.ended}

@@ -19,6 +19,7 @@ import {
   Pause,
   Play,
   Power,
+  Search,
   SlidersHorizontal,
 } from "lucide-react";
 
@@ -26,6 +27,9 @@ interface ChatTopBarProps {
   detail: GroupDetail;
   controls: GroupControls;
   connected: boolean;
+  searchOpen: boolean;
+  searchActive: boolean;
+  onToggleSearch: () => void;
   onOpenInfo: () => void;
   onOpenControls: () => void;
 }
@@ -45,6 +49,9 @@ export default function ChatTopBar({
   detail,
   controls,
   connected,
+  searchOpen,
+  searchActive,
+  onToggleSearch,
   onOpenInfo,
   onOpenControls,
 }: ChatTopBarProps) {
@@ -83,7 +90,7 @@ export default function ChatTopBar({
           ))}
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[6.5rem] flex-1">
           <h1 className="truncate font-display text-base font-bold leading-tight text-foreground md:text-lg">
             {group.name}
           </h1>
@@ -144,6 +151,24 @@ export default function ChatTopBar({
               {turnModeLabelAr(group.turnMode)}
             </Badge>
           </span>
+
+          <Tooltip label="بحث وتصفية" side="bottom" align="end">
+            <button
+              type="button"
+              data-ocid="groupchat.search_toggle_button"
+              onClick={onToggleSearch}
+              aria-expanded={searchOpen}
+              aria-label="بحث وتصفية في المحادثة"
+              className={cn(
+                PILL,
+                searchOpen || searchActive
+                  ? "border-primary/50 bg-primary/15 text-primary"
+                  : "border-border bg-secondary hover:bg-elevated",
+              )}
+            >
+              <Search aria-hidden="true" className="size-4" />
+            </button>
+          </Tooltip>
 
           <Tooltip label="لوحة التحكم" side="bottom" align="end">
             <button

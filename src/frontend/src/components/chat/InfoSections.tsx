@@ -1,10 +1,20 @@
 import type { GroupControls } from "@/components/chat/useGroupControls";
 import { useSetMaxTurns, useSetTurnMode } from "@/hooks/useAdminQueries";
-import { type Group, TurnMode } from "@/lib/api";
-import { bigintToNumber, numberToBigint } from "@/lib/convert";
+import { type Group, type GroupDetail, TurnMode } from "@/lib/api";
+import {
+  buildMarkdownFilename,
+  formatConversationMarkdown,
+} from "@/lib/chatOps";
+import { bigintToNumber, formatNumberAr, numberToBigint } from "@/lib/convert";
 import { cn } from "@/lib/utils";
-import { Pause, Play, Power } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { Download, Pause, Play, Power } from "lucide-react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 export function Section({
   title,
@@ -198,6 +208,59 @@ export function MaxTurnsSection({ group }: { group: Group }) {
         >
           تم الحفظ ✓
         </p>
+      ) : null}
+    </Section>
+  );
+}
+
+export function ExportSection({ detail }: { detail: GroupDetail }) {
+  const [exported, setExported] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  const handleExport = () => {
+    const markdown = formatConversationMarkdown(detail);
+    const filename = buildMarkdownFilename(detail.group.name, detail.group.id);
+    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setExported(true);
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setExported(false), 2500);
+  };
+
+  return (
+    <Section title="تصدير المحادثة">
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        تنزيل نسخة محلية بصيغة Markdown تتضمن العنوان والأعضاء وجميع الرسائل (
+        {formatNumberAr(detail.messages.length)} رسالة) دون اتصال إضافي بالخادم.
+      </p>
+      <button
+        type="button"
+        data-ocid="groupinfo.export_markdown_button"
+        onClick={handleExport}
+        className={cn(
+          CTRL,
+          "w-full border-border bg-secondary text-foreground hover:border-border-strong hover:bg-elevated",
+        )}
+      >
+        <Download aria-hidden="true" className="size-4" />
+        تصدير كـ Markdown
+      </button>
+      {exported ? (
+        <output
+          data-ocid="groupinfo.export_success_state"
+          className="block text-xs text-success"
+        >
+          تم تجهيز ملف Markdown وتنزيله ✓
+        </output>
       ) : null}
     </Section>
   );

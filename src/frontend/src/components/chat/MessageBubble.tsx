@@ -16,22 +16,70 @@ import {
   Copy,
   Reply,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 const EMPTY_MEMBERS: readonly MentionMember[] = [];
+
+function highlightKeyword(
+  text: string,
+  query: string,
+  inLeaderBubble: boolean,
+  keyPrefix: string,
+) {
+  const needle = query.trim();
+  if (!needle) return text;
+  const lower = text.toLowerCase();
+  const needleLower = needle.toLowerCase();
+  const parts: Array<string | ReactNode> = [];
+  let cursor = 0;
+  let matchIdx = lower.indexOf(needleLower, cursor);
+  let partNum = 0;
+  while (matchIdx !== -1) {
+    if (matchIdx > cursor) {
+      parts.push(text.slice(cursor, matchIdx));
+    }
+    const end = matchIdx + needle.length;
+    parts.push(
+      <mark
+        key={`${keyPrefix}-m-${partNum++}`}
+        className={cn(
+          "rounded-sm px-0.5",
+          inLeaderBubble
+            ? "bg-background/85 font-semibold text-warning"
+            : "bg-warning/30 text-foreground",
+        )}
+      >
+        {text.slice(matchIdx, end)}
+      </mark>,
+    );
+    cursor = end;
+    matchIdx = lower.indexOf(needleLower, cursor);
+  }
+  if (parts.length === 0) return text;
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
 
 function renderMessageContent(
   content: string,
   members: readonly MentionMember[],
   inLeaderBubble: boolean,
+  searchQuery: string,
 ) {
   const segments = parseMessageMentions(content, members);
   if (segments.length === 1 && segments[0].type === "text") {
-    return content;
+    return highlightKeyword(content, searchQuery, inLeaderBubble, "plain");
   }
   return segments.map((segment, idx) =>
     segment.type === "text" ? (
-      segment.value
+      highlightKeyword(segment.value, searchQuery, inLeaderBubble, `seg-${idx}`)
     ) : (
       <bdi
         key={`${idx}-${segment.member.botId}`}
@@ -173,6 +221,8 @@ function MessageBubble({
   grouped = false,
   members = EMPTY_MEMBERS,
   highlighted = false,
+  isSearchMatch = false,
+  searchQuery = "",
   canQuote = true,
   onQuote,
   onToggleHighlight,
@@ -182,6 +232,8 @@ function MessageBubble({
   grouped?: boolean;
   members?: readonly MentionMember[];
   highlighted?: boolean;
+  isSearchMatch?: boolean;
+  searchQuery?: string;
   canQuote?: boolean;
   onQuote?: (message: Message) => void;
   onToggleHighlight?: (messageId: MessageId) => void;
@@ -201,8 +253,8 @@ function MessageBubble({
   const collapsed = isLong && !expanded;
 
   const renderedContent = useMemo(
-    () => renderMessageContent(message.content, members, isLeader),
-    [message.content, members, isLeader],
+    () => renderMessageContent(message.content, members, isLeader, searchQuery),
+    [message.content, members, isLeader, searchQuery],
   );
 
   const handleToggleExpand = () => {
@@ -236,6 +288,7 @@ function MessageBubble({
     return (
       <div
         data-ocid={`groupchat.message.${index}`}
+        data-message-id={message.id}
         className="msg-row flex animate-message-in justify-center py-1"
       >
         <div className="bubble-system flex max-w-[92%] flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-4 py-1.5 text-center text-xs md:max-w-[75%]">
@@ -295,8 +348,10 @@ function MessageBubble({
       <div
         ref={rowRef}
         data-ocid={`groupchat.message.${index}`}
+        data-message-id={message.id}
         data-grouped={grouped ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
+        data-search-match={isSearchMatch ? "true" : undefined}
         className={cn(
           "msg-row group/msg flex animate-message-in justify-end gap-2",
           grouped && "-mt-2",
@@ -317,6 +372,9 @@ function MessageBubble({
                 "bubble-leader min-w-0 px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
                 highlighted &&
                   "ring-2 ring-warning/80 ring-offset-2 ring-offset-background",
+                !highlighted &&
+                  isSearchMatch &&
+                  "ring-2 ring-primary/80 ring-offset-2 ring-offset-background",
               )}
               style={grouped ? undefined : { borderStartEndRadius: 6 }}
             >
@@ -351,8 +409,10 @@ function MessageBubble({
     <div
       ref={rowRef}
       data-ocid={`groupchat.message.${index}`}
+      data-message-id={message.id}
       data-grouped={grouped ? "true" : undefined}
       data-highlighted={highlighted ? "true" : undefined}
+      data-search-match={isSearchMatch ? "true" : undefined}
       className={cn(
         accentClass(message.senderColor, message.senderBotId),
         "msg-row group/msg flex animate-message-in items-start justify-start gap-2.5",
@@ -387,6 +447,9 @@ function MessageBubble({
               !grouped && "bubble-tail",
               highlighted &&
                 "ring-2 ring-warning/80 ring-offset-2 ring-offset-background",
+              !highlighted &&
+                isSearchMatch &&
+                "ring-2 ring-primary/80 ring-offset-2 ring-offset-background",
             )}
           >
             <p
