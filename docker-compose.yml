@@ -1,32 +1,37 @@
 # BOTLINK — self-hosted deployment (Docker Compose)
 #
-# Usage:
-#   1. cp .env.example .env   # then set ADMIN_PASSWORD + SESSION_SECRET
-#   2. docker compose up -d --build
-#      -> app on http://<server-ip>:8080 (API + frontend, DB in ./data)
+# Quick start (one-command install):
+#   Linux / macOS: ./scripts/install.sh
+#   Windows (PS):  .\scripts\install.ps1
+#
+# Manual usage:
+#   1. cp .env.example .env   # then set ADMIN_PASSWORD, SESSION_SECRET, TOKEN_ENCRYPTION_KEY
+#   2. docker compose up -d   # pulls ghcr.io/amiraq1/botlink:v0.1.0 (or add --build for local build)
+#      -> app on http://127.0.0.1:8080 (API + frontend, DB in ./data)
 #
 # With a public domain (HTTPS via Caddy):
 #   1. Point a DNS A record at this server's public IP, e.g. botlink.example.com
-#   2. Set BOTLINK_DOMAIN=botlink.example.com in .env
-#   3. docker compose --profile https up -d --build
+#   2. Set BOTLINK_DOMAIN=botlink.example.com and APP_ENV=production in .env
+#   3. docker compose --profile https up -d
 #      -> https://botlink.example.com (Caddy terminates TLS automatically)
 #
 # The database is a single SQLite file at ./data/botlink.db — back it up.
 
 services:
   botlink:
+    image: ${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:v0.1.0}
     build: .
     env_file:
       - .env
     environment:
-      # Defaults; override in .env
-      PORT: ${PORT:-8080}
+      # Container always listens on 8080 (matches HEALTHCHECK and Caddyfile).
+      PORT: 8080
       DB_PATH: ${DB_PATH:-/data/botlink.db}
       FRONTEND_DIST_DIR: /app/frontend/dist
     volumes:
       - ./data:/data
     ports:
-      - "${PORT:-8080}:8080"
+      - "${HOST_PORT:-8080}:8080"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]

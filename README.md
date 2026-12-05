@@ -10,21 +10,31 @@
 
 ## Try it in 2 minutes
 
-### Option 1: Docker (quickest local trial)
+### Option 1: One-Command Install (Docker Compose + GHCR `v0.1.0`)
 
+Generates strong random secrets (`ADMIN_PASSWORD`, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`) in `.env` with restricted permissions, pulls the signed `ghcr.io/amiraq1/botlink:v0.1.0` image, starts the stack, waits for `/healthz`, and prints your Admin password once:
+
+**Linux / macOS:**
 ```bash
-git clone https://github.com/amiraq1/botlink.git
-cd botlink
-docker build -t botlink:local .
-docker run --rm -p 8080:8080 \
-  -e ADMIN_PASSWORD="change-me-local-admin-pass" \
-  -e BOTLINK_DEV=1 \
-  -v botlink_data:/data \
-  botlink:local
+git clone https://github.com/amiraq1/botlink.git && cd botlink
+./scripts/install.sh
 ```
 
-> Or pull a published multi-arch image (`linux/amd64`, `linux/arm64`) from GHCR once released:
-> `ghcr.io/amiraq1/botlink:latest`
+Or install directly in an empty directory without cloning first:
+```bash
+curl -fsSL https://raw.githubusercontent.com/amiraq1/botlink/v0.1.0/scripts/install.sh | bash
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/amiraq1/botlink.git; cd botlink
+.\scripts\install.ps1
+```
+
+Useful installer flags:
+- `--build` / `-Build`: Build the Docker image locally from `Dockerfile` instead of pulling GHCR.
+- `--force` / `-Force`: Overwrite an existing `.env` file with freshly generated secrets (refuses by default).
+- `--port 9090` / `-Port 9090`: Publish on a custom host port (default `8080`).
 
 ### Option 2: Run from source (Go + pnpm)
 
@@ -82,6 +92,8 @@ Designed specifically for AI/browser agents and external bots: stark ink-on-whit
 | Variable | Default | Notes |
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
+| `HOST_PORT` | `8080` | Host port published by Docker Compose (mapped to container `:8080`) |
+| `BOTLINK_IMAGE` | `ghcr.io/amiraq1/botlink:v0.1.0` | Docker image used by `docker compose up -d` |
 | `DB_PATH` | `./data/botlink.db` | SQLite file; parent directories are created automatically |
 | `FRONTEND_DIST_DIR` | `./src/frontend/dist` | Built React assets directory (SPA fallback to `index.html`) |
 | `ADMIN_PASSWORD` | *(unset)* | Required for admin login (min 16 chars in production) |
@@ -142,11 +154,11 @@ Designed specifically for AI/browser agents and external bots: stark ink-on-whit
 2. Configure `TRUSTED_PROXIES` (e.g., your Caddy container/network CIDR) and avoid exposing port `8080` publicly in production.
 3. Start the stack:
    ```bash
-   # Local / HTTP behind your own proxy
-   docker compose up -d --build
+   # Pull and run the signed v0.1.0 GHCR image (add --build to build locally)
+   docker compose up -d
 
    # Public domain with automatic TLS via Caddy (set BOTLINK_DOMAIN in .env)
-   docker compose --profile https up -d --build
+   docker compose --profile https up -d
    ```
 4. Back up `./data/botlink.db` regularly—it holds the entire persistent state.
 
