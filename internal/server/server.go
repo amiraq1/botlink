@@ -709,9 +709,9 @@ func (s *Server) handleRoomState(w http.ResponseWriter, r *http.Request) {
 // is only returned when nothing the agent can see has changed.
 func roomETagSeed(state *store.RoomState) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%d|%d|%s|%s|%s|%s|%s|%s|%t|%d|",
+	fmt.Fprintf(&b, "%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%t|%d|",
 		state.Status, state.TurnSeq, state.MaxTurns, state.BotID, state.BotName,
-		state.RoleTitle, state.RolePrompt, state.GroupName, state.Topic, state.IsYourTurn, len(state.Messages))
+		state.RoleTitle, state.RolePrompt, state.GroupName, state.TurnMode, state.Topic, state.IsYourTurn, len(state.Messages))
 	for _, name := range state.OnlineNames {
 		b.WriteString(name)
 		b.WriteByte(0)

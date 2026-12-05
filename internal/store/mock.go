@@ -77,33 +77,84 @@ func dueMockSpeaker(ctx context.Context, q querier, groupID, nowMs int64) (*Grou
 	return g, speaker, nil
 }
 
-// processDueMockTx applies a due mock reply for one group: if the current
-// speaker is a mock past mockDelaySec, it posts the mock message and
-// advances the turn. No-op otherwise.
+// processDueMockTx applies due mock replies for one group: if an active
+// speaker is a mock past mockDelaySec, it posts the mock message(s) and
+// advances the turn/round. No-op otherwise.
 func (s *Store) processDueMockTx(ctx context.Context, conn *sql.Conn, groupID int64, nowMs int64) error {
-	g, speaker, err := dueMockSpeaker(ctx, conn, groupID, nowMs)
-	if err != nil || g == nil {
+	g, err := loadGroup(ctx, conn, groupID)
+	if err != nil {
+		if err == ErrNotFound {
+			return nil
+		}
 		return err
+	}
+	if g.Status != "running" || nowMs-g.TurnStartedAt < g.MockDelaySec*1000 {
+		return nil
 	}
 	ms, err := s.loadMembersLive(ctx, conn, groupID, nowMs)
 	if err != nil {
 		return err
+	}
+	if g.TurnMode == "parallel" {
+		byID := make(map[string]Member, len(ms))
+		for _, m := range ms {
+			byID[m.BotID] = m
+		}
+		var dueMocks []Member
+		for _, id := range g.TurnQueue {
+			if m, ok := byID[id]; ok && m.IsMock {
+				dueMocks = append(dueMocks, m)
+			}
+		}
+		if len(dueMocks) == 0 {
+			return nil
+		}
+		last, err := loadLastMessageBeforeTurn(ctx, conn, groupID, g.TurnSeq)
+		if err != nil {
+			return err
+		}
+		seq := g.TurnSeq
+		for _, speaker := range dueMocks {
+			if _, err := insertMessage(ctx, conn, &Message{
+				GroupID: groupID, TurnSeq: &seq, SenderBotID: speaker.BotID,
+				SenderName: speaker.Name, SenderColor: speaker.AccentColor, Role: "bot",
+				Content: mockText(speaker, last, seq), CreatedAt: nowMs,
+			}); err != nil {
+				return err
+			}
+			if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, "", nowMs); err != nil {
+				return err
+			}
+		}
+		return s.saveGroup(ctx, conn, g)
+	}
+	if g.CurrentTurnBotID == nil {
+		return nil
+	}
+	var speaker *Member
+	for i := range ms {
+		if ms[i].BotID == *g.CurrentTurnBotID {
+			speaker = &ms[i]
+			break
+		}
+	}
+	if speaker == nil || !speaker.IsMock {
+		return nil
 	}
 	last, err := loadLastMessage(ctx, conn, groupID)
 	if err != nil {
 		return err
 	}
 	seq := g.TurnSeq
+	content := mockText(*speaker, last, g.TurnSeq)
 	if _, err := insertMessage(ctx, conn, &Message{
 		GroupID: groupID, TurnSeq: &seq, SenderBotID: speaker.BotID,
 		SenderName: speaker.Name, SenderColor: speaker.AccentColor, Role: "bot",
-		Content: mockText(*speaker, last, g.TurnSeq), CreatedAt: nowMs,
+		Content: content, CreatedAt: nowMs,
 	}); err != nil {
 		return err
 	}
-	g.SkipStreak = 0
-	advanceAfterReply(g, ms, nowMs)
-	if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+	if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, content, nowMs); err != nil {
 		return err
 	}
 	return s.saveGroup(ctx, conn, g)
@@ -124,7 +175,7 @@ type DueState struct {
 }
 
 // NextDue reports when the current turn becomes due, using only the read
-// pool: the group row plus the current speaker's is_mock flag.
+// pool: the group row plus pending speaker is_mock flags.
 func (s *Store) NextDue(ctx context.Context, groupID, nowMs, timeoutMs int64) (DueState, error) {
 	if timeoutMs <= 0 {
 		timeoutMs = s.turnTimeoutMs
@@ -136,7 +187,53 @@ func (s *Store) NextDue(ctx context.Context, groupID, nowMs, timeoutMs int64) (D
 		}
 		return DueState{}, err
 	}
-	if g.Status != "running" || g.CurrentTurnBotID == nil {
+	if g.Status != "running" {
+		return DueState{}, nil
+	}
+	if g.TurnMode == "parallel" {
+		if len(g.TurnQueue) == 0 {
+			return DueState{}, nil
+		}
+		pending := make(map[string]struct{}, len(g.TurnQueue))
+		for _, id := range g.TurnQueue {
+			pending[id] = struct{}{}
+		}
+		rows, err := s.ro.QueryContext(ctx,
+			"SELECT bot_id, is_mock FROM bot_members WHERE group_id = ?", groupID)
+		if err != nil {
+			return DueState{}, err
+		}
+		defer rows.Close()
+		var hasMock, hasReal bool
+		for rows.Next() {
+			var botID string
+			var isMock int
+			if err := rows.Scan(&botID, &isMock); err != nil {
+				return DueState{}, err
+			}
+			if _, ok := pending[botID]; !ok {
+				continue
+			}
+			if isMock != 0 {
+				hasMock = true
+			} else {
+				hasReal = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return DueState{}, err
+		}
+		mockAt := g.TurnStartedAt + g.MockDelaySec*1000
+		timeoutAt := g.TurnStartedAt + timeoutMs
+		if hasMock && (!hasReal || timeoutMs <= 0 || mockAt <= timeoutAt) {
+			return DueState{Kind: "mock", DueAt: mockAt}, nil
+		}
+		if hasReal && timeoutMs > 0 {
+			return DueState{Kind: "timeout", DueAt: timeoutAt}, nil
+		}
+		return DueState{}, nil
+	}
+	if g.CurrentTurnBotID == nil {
 		return DueState{}, nil
 	}
 	var isMock int
@@ -231,12 +328,72 @@ func (s *Store) processExpiredTurnTx(ctx context.Context, conn *sql.Conn, groupI
 		}
 		return err
 	}
-	if g.Status != "running" || g.CurrentTurnBotID == nil {
+	if g.Status != "running" {
 		return nil
 	}
 	ms, err := s.loadMembersLive(ctx, conn, groupID, nowMs)
 	if err != nil {
 		return err
+	}
+	if g.TurnMode == "parallel" {
+		if nowMs-g.TurnStartedAt < timeoutMs || len(g.TurnQueue) == 0 {
+			return nil
+		}
+		byID := make(map[string]Member, len(ms))
+		for _, m := range ms {
+			byID[m.BotID] = m
+		}
+		var hasPendingReal bool
+		for _, id := range g.TurnQueue {
+			if m, ok := byID[id]; ok && !m.IsMock {
+				hasPendingReal = true
+				break
+			}
+		}
+		if !hasPendingReal {
+			return nil
+		}
+		if err := cancelAgentRunsTx(ctx, conn, groupID, "turn_timeout",
+			"cancelled because the turn timed out", nowMs); err != nil {
+			return err
+		}
+		if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+			return err
+		}
+		hasReplies, err := hasRoundRepliesTx(ctx, conn, groupID, g.TurnSeq)
+		if err != nil {
+			return err
+		}
+		if hasReplies {
+			g.SkipStreak = 0
+			advanceParallelRound(g, ms, g.TurnSeq+1, nowMs)
+			return s.saveGroup(ctx, conn, g)
+		}
+		g.SkipStreak++
+		g.Status = "paused"
+		g.CurrentTurnBotID = nil
+		g.TurnQueue = []string{}
+		g.TurnStartedAt = nowMs
+		var names strings.Builder
+		for i, m := range ms {
+			if i > 0 {
+				names.WriteString("، ")
+			}
+			names.WriteString(m.Name)
+		}
+		event := "إيقاف تلقائي: لم يرد أي عضو بعد انتهاء المهلة في الجولة المتوازية. الأعضاء: " + names.String()
+		if _, err := insertMessage(ctx, conn, &Message{
+			GroupID: groupID, TurnSeq: nil, SenderBotID: "system",
+			SenderName: "النظام", SenderColor: "#6B7280", Role: "bot",
+			Content: event, CreatedAt: nowMs,
+		}); err != nil {
+			return err
+		}
+		g.UpdatedAt = nowMs
+		return s.saveGroup(ctx, conn, g)
+	}
+	if g.CurrentTurnBotID == nil {
+		return nil
 	}
 	var speaker *Member
 	for i := range ms {

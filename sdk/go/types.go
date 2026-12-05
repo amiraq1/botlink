@@ -82,6 +82,7 @@ type RoomState struct {
 	RoleTitle   string       `json:"roleTitle"`
 	RolePrompt  string       `json:"rolePrompt,omitempty"`
 	GroupName   string       `json:"groupName"`
+	TurnMode    string       `json:"turnMode,omitempty"`
 	OnlineNames []string     `json:"onlineNames"`
 	TurnSeq     int64        `json:"turnSeq"`
 	MaxTurns    int64        `json:"maxTurns"`

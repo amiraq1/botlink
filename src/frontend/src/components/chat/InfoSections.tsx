@@ -47,6 +47,11 @@ const MODES: { mode: TurnMode; label: string; hint: string }[] = [
     label: "تدفق المراجعة (Review Flow)",
     hint: "Review Flow: كاتب ← مراجع ← معتمِد في دورات حتى الاعتماد أو بلوغ الحد",
   },
+  {
+    mode: TurnMode.parallel,
+    label: "التوازي (Parallel)",
+    hint: "Parallel: يردّ جميع الأعضاء النشطين معاً بالتوازي دون رؤية ردود بعضهم حتى تكتمل الجولة",
+  },
 ];
 
 export function TurnModeSection({ group }: { group: Group }) {
