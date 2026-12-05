@@ -64,8 +64,8 @@
 
 | المعرّف | الشاشة | العرض | الخطورة | الحالة | الوصف والدليل | المرحلة المستهدفة |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `UI-001` | لوحة المجموعات (`Layout.tsx`) | `320×640` | `S1` | `VERIFIED` | شريط الرأس العلوي (`Layout.tsx:26-48`) يضع الشعار مع زري `تسجيل الخروج` و`إبطال كل الجلسات` في صف غير ملتف بارتفاع `h-14`، ما يقلّص `nav.home_link` إلى عرض `20×32px` ويقص نص `BOTLINK` على اليمين (`docs/ui-audit/groups-list-320x640.webp`, `docs/ui-audit/groups-empty-320x640.webp`). | المرحلة 1 / 6 |
-| `UI-002` | لوحة التحكم (`AdminDashboardPage.tsx`) | `320×640` | `S1` | `VERIFIED` | شريط التبويبات `[role="tablist"]` يستخدم `inline-flex w-fit` (`AdminDashboardPage.tsx:35-63`) ويبلغ عرضه `326px` داخل شاشة `320px` (`left: -22, right: 304`)، ما يقص تبويب `الوكلاء المُدارون` خارج الحافة اليسرى (`docs/ui-audit/groups-list-320x640.webp`). | المرحلة 1 / 6 |
+| `UI-001` | لوحة المجموعات (`Layout.tsx`) | `320×640` | `S1` | `FIXED` (المرحلة 1 — `agent/ui-phase-1`) | شريط الرأس العلوي (`Layout.tsx:26-48`) كان يقص نص `BOTLINK` على `320px`. أُصلح باستخدام `min-h-14` و`flex-wrap` مع `shrink-0` على `nav.home_link` و`LogoutButton`، فأصبح قياس `nav.home_link` على `320×640` هو `94×40px` بلا أي قص. قبل: `docs/ui-audit/groups-list-320x640.webp` · بعد: `docs/ui-audit/phase1/groups-list-320x640.webp`. | المرحلة 1 / 6 |
+| `UI-002` | لوحة التحكم (`AdminDashboardPage.tsx`) | `320×640` | `S1` | `FIXED` (المرحلة 1 — `agent/ui-phase-1`) | شريط التبويبات `[role="tablist"]` كان عرضه `326px` ويقص `الوكلاء المُدارون` على `320px`. أُصلح في `AdminDashboardPage.tsx` عبر `flex w-full flex-wrap sm:inline-flex sm:w-fit sm:flex-nowrap`، فأصبح عرضه `288px` (`left: 16, right: 304`) وكل التبويبات مرئية. قبل: `docs/ui-audit/groups-list-320x640.webp` · بعد: `docs/ui-audit/phase1/groups-list-320x640.webp`. | المرحلة 1 / 6 |
 | `UI-003` | محادثة المجموعة (`GroupChatPage.tsx`) | `390×844`، `320×640` | `S1` | `VERIFIED` | مخالفة `axe` حرجة (`aria-required-children`, critical): عنصر `<div role="tablist">` في `GroupChatPage.tsx:131-158` يحتوي على زر ثالث `groupchat.tab_controls` («التحكم») من دون `role="tab"` (`docs/ui-audit/group-chat-390x844.webp`, `docs/ui-audit/group-chat-320x640.webp`). | المرحلة 3 / 6 |
 | `UI-004` | محادثة المجموعة (`GroupMembersPanel.tsx`) | `1440×900` | `S1` | `VERIFIED` | مخالفة `axe` جسيمة (`aria-prohibited-attr`, serious): نقطة الحالة `<span aria-label={onlineMember ? "متصل" : "غير متصل"}>` في `GroupMembersPanel.tsx:77-83` تستخدم `aria-label` على `<span>` بلا دور ARIA (مرتين في مجموعة البوتين و10 مرات في مجموعة الـ10 بوتات). | المرحلة 3 / 6 |
 | `UI-005` | لوحة التحكم بالمحادثة وحوار الإيقاف (`InfoSections.tsx`, `KillSwitchDialog.tsx`) | الكل | `S1` | `VERIFIED` | مخالفة `axe` جسيمة (`color-contrast`, serious): زر `إيقاف فوري (Kill Switch)` (`.bg-destructive.text-destructive-foreground` في `InfoSections.tsx:116`) وزر التأكيد في `KillSwitchDialog.tsx:46` لا يحققان حد التباين `4.5:1` (`docs/ui-audit/group-chat-1440x900.webp`, `docs/ui-audit/group-info-drawer-1440x900.webp`, `docs/ui-audit/kill-switch-dialog-1440x900.webp`). | المرحلة 3 / 6 |
@@ -76,7 +76,7 @@
 | `UI-010` | إنشاء مجموعة (`CreateGroupCard.tsx`) | `320×640` | `S2` | `VERIFIED` | تسمية `الحد الأقصى للأدوار` (`CreateGroupCard.tsx:242-260`) تأتي كعنصر `label` سطري بجانب حقل `max-w-32` (`inline-block`) داخل `div.space-y-1.5` بدل عمود، فيتلاصق النص مع حدود الحقل في سطر واحد (`docs/ui-audit/create-group-error-320x640.webp`). | المرحلة 2 |
 | `UI-011` | الشريط العلوي للمحادثة (`ChatTopBar.tsx`) | `320×640` | `S3` | `VERIFIED` | بيانات الحالة تحت اسم المجموعة (`متوقف مؤقتاً · الدور ٣/٢٠ · ٢ متصل` في `ChatTopBar.tsx:90-122`) تلتف في 4–5 أسطر متزاحمة بجانب أزرار الإجراءات على عرض `320px` (`docs/ui-audit/group-chat-320x640.webp`). | المرحلة 3 |
 | `UI-012` | التلميحات (`tooltip.tsx`) | الكل | `S3` | `VERIFIED` | عناصر التلميح المخفية (`pointer-events-none absolute left-1/2 z-50 w-max`) في شريط المحادثة تتجاوز حدود العرض يمينًا (`right: 1463` على `1440px`, `right: 421` على `390px`, `right: 351` على `320px`). | المرحلة 3 / 6 |
-| `UI-013` | قائمة المجموعات (`GroupCard.tsx`) | الكل | `S3` | `VERIFIED` | وجود مجموعتين بالاسم نفسه («فريق البوتات») يظهر بلا مميّز بصري للمعرّف (`#id`) في بطاقة `GroupCard.tsx` (تأكيد تشخيص `D3` عند تساوي الأسماء)، كما أن رابط `groups.item.*.open_link` نفسه يقيس `74×19px` رغم امتداد مساحته عبر `after:inset-0` (`docs/ui-audit/groups-list-1440x900.webp`, `docs/ui-audit/groups-list-320x640.webp`). | المرحلة 1 |
+| `UI-013` | قائمة المجموعات (`GroupCard.tsx`) | الكل | `S3` | `FIXED` (المرحلة 1 — عرض `#id`؛ تنظيف بيانات الإنتاج: `OWNER-DECISION`) | عند وجود مجموعتين بالاسم نفسه («فريق البوتات») تُعرض كل صفوف الـAPI كما هي دون إخفاء مع تمييز كل بطاقة بوسم `#id` (`GroupCard.tsx`، `#١` و`#٢` في `docs/ui-audit/phase1/groups-list-1440x900.webp` و`320x640.webp`). تم التحقق من `useAdminQueries.ts` و`GroupsList.tsx` (`key={group.id.toString()}`): لا يوجد أي تكرار في طبقة العرض؛ وأي تكرار فعلي في الإنتاج ناتج عن صفّين في قاعدة البيانات (`OWNER-DECISION`). | المرحلة 1 |
 | `UI-014` | تسجيل الدخول (`AdminGate.tsx`) | الكل | `S3` | `VERIFIED` | في `AdminGate.tsx:162-163` يُحوَّل أي `ApiError` عدا `429` و`"not configured"` (بما في ذلك `500` أو `400`) إلى «كلمة المرور غير صحيحة. حاول مرة أخرى.» بدل التمييز عن `401`، كما يفتقر مؤشر التحميل في `LoadingPanel` (`AdminGate.tsx:110`) إلى `role="status"`/`aria-label`. | المرحلة 5 |
 
 ## 5. نتائج مصفوفة الفحوصات (المرحلة 0 — مخرجات خام)
@@ -92,3 +92,30 @@
 - `go test -race ./...`: فشل في بيئة ويندوز المحلية لعدم توفر مترجم `gcc` المطلوب لـ`cgo` (`go: -race requires cgo; enable cgo by setting CGO_ENABLED=1` ثم `cgo: C compiler "gcc" not found: exec: "gcc": executable file not found in %PATH%`) — فحص السباق يكتمل في بيئة CI على Linux (`.github/workflows/ci.yml:37`).
 - `go test ./...` (فحص إضافي محلي بدون `-race`): نجاح جميع الحزم السبع (`cmd/server`, `internal/agent`, `internal/provider`, `internal/server`, `internal/store`, `internal/tools`, `internal/tools/builtin`) بخروج `0`.
 - `git diff --stat origin/main...HEAD -- '*package.json' '*pnpm-lock.yaml' '*go.mod' '*go.sum'`: فارغ.
+
+## 6. ملخص المرحلة 1 (`ui-phase-1`)
+
+### أ. تشخيص تكرار «فريق البوتات» (`D3` / `OWNER-DECISION`)
+- **طبقة الاستعلام والعرض:** تم فحص `useGroups` (`src/frontend/src/hooks/useAdminQueries.ts`) و`GroupsList.tsx` و`GroupCard.tsx`. تستخدم `useGroups` ترتيبًا حتميًا (`updatedAt` تنازليًا ثم `id` تنازليًا)، وتعرض `GroupsList` كل صف عبر `key={group.id.toString()}` دون أي تكرار في DOM أو React. كما أن `mergeDetail.ts` يصفّي الرسائل المتكررة بالمعرّف `message.id`.
+- **قرار `OWNER-DECISION`:** عند وجود مجموعتين بالاسم الافتراضي نفسه («فريق البوتات»)، فهما صفّان منفصلان في قاعدة البيانات واستجابة `/api/admin/groups`؛ لا يتم إخفاء أي صف في الواجهة، وأُضيف وسم `#id` (`#١`، `#٢`) في `GroupCard.tsx` لتمييزهما بصريًا، بينما يبقى تنظيف صفوف الإنتاج المكررة بيد المالك.
+
+### ب. حالات التحميل والخطأ والفراغ لقائمة المجموعات وتدفق الرسائل
+- **`GroupChatPage.tsx`:** أُضيف مسار خطأ مفقود لحالة `!data && isError` (`groupchat.error_state`) مع زر «إعادة المحاولة» وزر «العودة إلى المجموعات» بدل البقاء عالقًا على هيكل التحميل عند `502` أو انقطاع الشبكة، كما أُضيف شريط تنبيه غير مُتلِف للمحادثة (`groupchat.sync_error_state`) عند فشل التحديث اللاحق دون تسريب أي رسالة خطأ خام أو SQL.
+- **`GroupsList.tsx`:** عند فشل التحديث مع وجود بيانات محمّلة مسبقًا (`isError && data`)، تبقى القائمة ظاهرة مع شريط تنبيه وزر «إعادة المحاولة»، وفي حالة الفراغ أُضيف زر استعادة «تحديث القائمة» بجانب «إنشاء مجموعة».
+- **`MessageStream.tsx`:** استُبدلت حالة الفراغ بمكوّن `EmptyState` القياسي بالتوكنات مع زر «معلومات المجموعة والروابط».
+
+### ج. مقارنة حجم الحزمة بالمرحلة 0 (`pnpm build`)
+| الفئة | المرحلة 0 (خام / gzip) | المرحلة 1 (خام / gzip) | الفرق (gzip) |
+| :--- | ---: | ---: | ---: |
+| **JS** | 536,395 / 162,980 B | 539,624 / 163,587 B | +607 B (+0.37%) |
+| **CSS** | 57,949 / 11,347 B | 58,183 / 11,402 B | +55 B (+0.48%) |
+| **الإجمالي** | **594,344 / 174,327 B** | **597,807 / 174,989 B** | **+662 B (+0.38%)** |
+| `AgentRoomPage` | 8,854 / 3,114 B (`BWMkC_lV`) | 8,854 / 3,114 B (`BWMkC_lV`) | 0 B (بلا تغيير) |
+
+### د. نتائج فحوصات المرحلة 1
+- `pnpm fix` / `pnpm check`: `Checked 73 files in 198ms. No fixes applied.` (`exit 0`)
+- `pnpm typecheck`: `tsc --noEmit` (`exit 0`)
+- `pnpm test`: `13/13` pass (`exit 0`)
+- `pnpm build`: `exit 0`
+- `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`exit 0`)؛ و`go test -race ./...` يُفحص على Linux CI لغياب `gcc` محليًا.
+- لقطات المرحلة 1 (`18` لقطة): محفوظة في `docs/ui-audit/phase1/`.

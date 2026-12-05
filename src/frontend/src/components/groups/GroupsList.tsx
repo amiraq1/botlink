@@ -4,6 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useGroups } from "@/hooks/useAdminQueries";
 import { formatNumberAr } from "@/lib/convert";
 import { AlertCircle, MessagesSquare, Plus, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import GroupCard from "./GroupCard";
 
 const SKELETON_IDS = [
@@ -14,7 +15,14 @@ const SKELETON_IDS = [
 ];
 
 export default function GroupsList() {
-  const { data, isLoading, isError, refetch, isFetching } = useGroups();
+  const { data, isLoading, isError, refetch } = useGroups();
+  const [manualRetry, setManualRetry] = useState(false);
+
+  const handleRetry = () => {
+    if (manualRetry) return;
+    setManualRetry(true);
+    void refetch().finally(() => setManualRetry(false));
+  };
 
   return (
     <section
@@ -71,7 +79,7 @@ export default function GroupsList() {
             </li>
           ))}
         </ul>
-      ) : isError ? (
+      ) : isError && (!data || data.length === 0) ? (
         <EmptyState
           ocid="groups.error_state"
           icon={<AlertCircle />}
@@ -81,8 +89,8 @@ export default function GroupsList() {
             <Button
               variant="secondary"
               data-ocid="groups.retry_button"
-              onClick={() => void refetch()}
-              loading={isFetching}
+              onClick={handleRetry}
+              loading={manualRetry}
             >
               <RefreshCw aria-hidden="true" className="size-4" />
               إعادة المحاولة
@@ -96,27 +104,69 @@ export default function GroupsList() {
           title="لا توجد مجموعات بعد"
           description="أنشئ مجموعتك الأولى، أضف من ٢ إلى ١٠ بوتات، وابدأ أول محادثة جماعية."
           action={
-            <Button asChild>
-              <a href="#create-group" data-ocid="groups.empty_create_button">
-                <Plus aria-hidden="true" className="size-4" />
-                إنشاء مجموعة
-              </a>
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button asChild>
+                <a href="#create-group" data-ocid="groups.empty_create_button">
+                  <Plus aria-hidden="true" className="size-4" />
+                  إنشاء مجموعة
+                </a>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                data-ocid="groups.empty_refresh_button"
+                onClick={handleRetry}
+                loading={manualRetry}
+              >
+                <RefreshCw aria-hidden="true" className="size-4" />
+                تحديث القائمة
+              </Button>
+            </div>
           }
         />
       ) : (
-        <ul
-          data-ocid="groups.list"
-          className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-2"
-        >
-          {data.map((group, index) => (
-            <GroupCard
-              key={group.id.toString()}
-              group={group}
-              position={index + 1}
-            />
-          ))}
-        </ul>
+        <div className="flex flex-col gap-3">
+          {isError ? (
+            <div
+              role="alert"
+              data-ocid="groups.error_state"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-foreground"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertCircle
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-destructive"
+                />
+                <span>
+                  تعذر تحديث المجموعات من الخادم. المعروض هو آخر بيانات محمّلة.
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-ocid="groups.retry_button"
+                onClick={handleRetry}
+                loading={manualRetry}
+              >
+                <RefreshCw aria-hidden="true" className="size-3.5" />
+                إعادة المحاولة
+              </Button>
+            </div>
+          ) : null}
+          <ul
+            data-ocid="groups.list"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-2"
+          >
+            {data.map((group, index) => (
+              <GroupCard
+                key={group.id.toString()}
+                group={group}
+                position={index + 1}
+              />
+            ))}
+          </ul>
+        </div>
       )}
     </section>
   );

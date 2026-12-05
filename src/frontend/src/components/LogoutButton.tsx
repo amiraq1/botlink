@@ -34,13 +34,13 @@ export default function LogoutButton() {
   };
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Button
         type="button"
         variant="outline"
         size="sm"
         data-ocid="auth.logout_button"
-        className="rounded-full bg-secondary transition-smooth"
+        className="shrink-0 rounded-full bg-secondary transition-smooth"
         onClick={() => void handleLogout()}
       >
         <LogOut aria-hidden="true" />
@@ -54,8 +54,8 @@ export default function LogoutButton() {
         disabled={revokeAll.isPending}
         className={
           confirming
-            ? "rounded-full border-destructive bg-destructive/10 text-destructive"
-            : "rounded-full bg-secondary transition-smooth"
+            ? "shrink-0 rounded-full border-destructive bg-destructive/10 text-destructive"
+            : "shrink-0 rounded-full bg-secondary transition-smooth"
         }
         onClick={() => void handleRevokeAll()}
       >

@@ -103,7 +103,9 @@ export function useGroups() {
     queryKey: groupsKey,
     queryFn: async () => {
       const groups = await apiListGroups();
-      return [...groups].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+      return [...groups].sort((a, b) =>
+        b.updatedAt !== a.updatedAt ? b.updatedAt - a.updatedAt : b.id - a.id,
+      );
     },
     refetchInterval: (query) => {
       const newest = query.state.data?.[0]?.updatedAt ?? 0;

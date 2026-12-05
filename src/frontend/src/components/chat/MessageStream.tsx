@@ -1,10 +1,13 @@
 import BotAvatar from "@/components/chat/BotAvatar";
 import GroupIntroCard from "@/components/chat/GroupIntroCard";
 import MessageBubble from "@/components/chat/MessageBubble";
-import { type GroupDetail, GroupStatus, type Message } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import type { GroupDetail, Message } from "@/lib/api";
+import { GroupStatus } from "@/lib/api";
 import { dayKey, formatDayDividerAr, isMemberOnline } from "@/lib/convert";
 import { isLongGap } from "@/lib/messageGap";
-import { ArrowDown, MessageCircle } from "lucide-react";
+import { ArrowDown, Info, MessageCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const PIN_THRESHOLD_PX = 80;
@@ -143,21 +146,25 @@ export default function MessageStream({
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-3 py-4 md:px-6">
           <GroupIntroCard detail={detail} onOpenInfo={onOpenInfo} />
           {items.length === 0 ? (
-            <div
-              data-ocid="groupchat.empty_state"
-              className="mx-auto mt-4 flex max-w-sm flex-col items-center gap-2 text-center"
-            >
-              <span className="flex size-12 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground">
-                <MessageCircle aria-hidden="true" className="size-5" />
-              </span>
-              <p className="font-display text-sm font-bold">
-                لا توجد رسائل بعد
-              </p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                اكتب رسالة للفريق من الأسفل لبدء المحادثة، أو انتظر أول رد من
-                البوتات.
-              </p>
-            </div>
+            <EmptyState
+              ocid="groupchat.empty_state"
+              icon={<MessageCircle />}
+              title="لا توجد رسائل بعد"
+              description="اكتب رسالة للفريق من الأسفل لبدء المحادثة، أو افتح معلومات المجموعة لمشاركة روابط البوتات."
+              className="mx-auto mt-4 w-full max-w-md"
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-ocid="groupchat.empty_info_button"
+                  onClick={onOpenInfo}
+                >
+                  <Info aria-hidden="true" className="size-4" />
+                  معلومات المجموعة والروابط
+                </Button>
+              }
+            />
           ) : (
             items.map((item) =>
               item.message ? (

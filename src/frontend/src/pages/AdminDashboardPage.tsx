@@ -35,7 +35,7 @@ export default function AdminDashboardPage() {
         <div
           role="tablist"
           aria-label="أقسام لوحة التحكم"
-          className="inline-flex w-fit items-center gap-1 rounded-full border border-border bg-surface/70 p-1"
+          className="flex w-full flex-wrap items-center gap-1 rounded-2xl border border-border bg-surface/70 p-1 sm:inline-flex sm:w-fit sm:flex-nowrap sm:rounded-full"
         >
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -49,7 +49,7 @@ export default function AdminDashboardPage() {
                 data-ocid={`dashboard.tab_${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "inline-flex h-9 items-center gap-2 rounded-full px-4 text-sm font-semibold transition-[background-color,color,box-shadow] duration-fast ease-out",
+                  "inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs font-semibold transition-[background-color,color,box-shadow] duration-fast ease-out sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm",
                   active
                     ? "bg-primary text-primary-foreground shadow-xs"
                     : "text-muted-foreground hover:bg-secondary hover:text-foreground",
