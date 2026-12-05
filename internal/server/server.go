@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -307,6 +308,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/admin/groups/{id}/skills/{skillId}", s.requireAdmin(s.handleDeleteGroupSkill))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/summaries", s.requireAdmin(s.handleApproveRoundSummary))
 	s.mux.HandleFunc("POST /api/admin/sessions/revoke-all", s.requireAdmin(s.handleRevokeAllSessions))
+	s.mux.HandleFunc("POST /api/admin/backup/export", s.requireAdmin(s.handleBackupExport))
+	s.mux.HandleFunc("POST /api/admin/backup/restore", s.requireAdmin(s.handleBackupRestore))
 
 	// Tools Management (admin)
 	s.mux.HandleFunc("GET /api/admin/tools", s.requireAdmin(s.handleListTools))
@@ -1316,6 +1319,112 @@ func (s *Server) handleExportGroupEventsJSONL(w http.ResponseWriter, r *http.Req
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
+}
+
+const maxBackupUploadBytes = 32 << 20 // 32 MiB hard upload cap
+
+func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	payload, err := s.store.ExportBackup(r.Context(), body.Passphrase, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="botlink-backup.botlink"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBackupUploadBytes)
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+
+	var passphrase string
+	var archiveBytes []byte
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, "backup file exceeds maximum size")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "invalid multipart backup request")
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		passphrase = r.FormValue("passphrase")
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "missing .botlink backup file")
+			return
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, maxBackupUploadBytes+1))
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, "backup file exceeds maximum size")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "failed to read uploaded backup file")
+			return
+		}
+		if int64(len(raw)) > maxBackupUploadBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "backup file exceeds maximum size")
+			return
+		}
+		archiveBytes = raw
+	} else {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxBackupUploadBytes+1))
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, "backup request exceeds maximum size")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "failed to read backup request")
+			return
+		}
+		if int64(len(raw)) > maxBackupUploadBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "backup request exceeds maximum size")
+			return
+		}
+		var body struct {
+			Passphrase string `json:"passphrase"`
+			Data       string `json:"data"`
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid backup restore payload")
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(body.Data))
+		if err != nil || len(decoded) == 0 {
+			writeError(w, http.StatusBadRequest, "invalid .botlink base64 payload")
+			return
+		}
+		passphrase = body.Passphrase
+		archiveBytes = decoded
+	}
+
+	summary, err := s.store.RestoreBackup(r.Context(), archiveBytes, passphrase, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	s.cancelAllToolExecutions()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func (s *Server) metricsAuthorized(r *http.Request) bool {

@@ -1,21 +1,23 @@
+import EncryptedBackupPanel from "@/components/backup/EncryptedBackupPanel";
 import CreateGroupCard from "@/components/groups/CreateGroupCard";
 import GroupsList from "@/components/groups/GroupsList";
 import ManagedAgentsManagement from "@/components/managed/ManagedAgentsManagement";
 import ToolsManagement from "@/components/tools/ToolsManagement";
 import { cn } from "@/lib/utils";
-import { Bot, MessageSquare, Wrench } from "lucide-react";
+import { Bot, MessageSquare, ShieldCheck, Wrench } from "lucide-react";
 import { useState } from "react";
 
 const TABS = [
   { id: "groups", label: "المجموعات", icon: MessageSquare },
   { id: "tools", label: "الأدوات", icon: Wrench },
   { id: "managed", label: "الوكلاء المُدارون", icon: Bot },
+  { id: "backup", label: "النسخ الاحتياطي", icon: ShieldCheck },
 ] as const;
 
 export default function AdminDashboardPage() {
-  const [activeTab, setActiveTab] = useState<"groups" | "tools" | "managed">(
-    "groups",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "groups" | "tools" | "managed" | "backup"
+  >("groups");
 
   return (
     <div
@@ -74,8 +76,10 @@ export default function AdminDashboardPage() {
         </div>
       ) : activeTab === "tools" ? (
         <ToolsManagement />
-      ) : (
+      ) : activeTab === "managed" ? (
         <ManagedAgentsManagement />
+      ) : (
+        <EncryptedBackupPanel />
       )}
     </div>
   );

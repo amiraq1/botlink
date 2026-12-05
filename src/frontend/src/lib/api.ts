@@ -377,6 +377,64 @@ export async function fetchGroupEventsJsonl(id: GroupId): Promise<Blob> {
   return res.blob();
 }
 
+export interface BackupRestoreSummary {
+  groupsRestored: number;
+  membersRestored: number;
+  messagesRestored: number;
+}
+
+export async function exportEncryptedBackup(passphrase: string): Promise<Blob> {
+  const res = await fetch("/api/admin/backup/export", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ passphrase }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = `تعذر تصدير النسخة المشفّرة (${res.status})`;
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown };
+      if (typeof parsed.error === "string") msg = parsed.error;
+    } catch {
+      // keep default Arabic message
+    }
+    throw new ApiError(res.status, msg);
+  }
+  return res.blob();
+}
+
+export async function restoreEncryptedBackup(
+  file: File,
+  passphrase: string,
+): Promise<BackupRestoreSummary> {
+  const form = new FormData();
+  form.append("passphrase", passphrase);
+  form.append("file", file);
+  const res = await fetch("/api/admin/backup/restore", {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const message =
+      typeof data === "object" && data !== null && "error" in data
+        ? String((data as { error: unknown }).error)
+        : `تعذر استعادة النسخة المشفّرة (${res.status})`;
+    throw new ApiError(res.status, message);
+  }
+  return data as BackupRestoreSummary;
+}
+
 export async function sendLeaderMessage(
   groupId: GroupId,
   text: string,
