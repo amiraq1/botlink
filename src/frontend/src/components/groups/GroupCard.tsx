@@ -126,14 +126,14 @@ function GroupCard({
           <MemberAvatarStack memberCount={group.memberCount} />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-baseline gap-2">
-              <h3 className="min-w-0 truncate font-display text-base font-bold leading-snug text-foreground">
+              <h3 className="min-w-0 max-w-full font-display text-base font-bold leading-snug text-foreground">
                 <Link
                   to="/admin/g/$id"
                   params={{ id: group.id.toString() }}
                   data-ocid={`${ocid}.open_link`}
-                  className="inline-flex min-h-6 items-center rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+                  className="inline-flex min-h-6 max-w-full min-w-0 items-center rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
                 >
-                  {group.name}
+                  <span className="truncate">{group.name}</span>
                 </Link>
               </h3>
               <span
