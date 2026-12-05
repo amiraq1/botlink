@@ -58,14 +58,33 @@ jobs:
           done
           (cd dist && sha256sum *.tar.gz > checksums.txt)
 
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/botlink_${{ github.ref_name }}.spdx.json
+          upload-artifact: "false"
+
+      - name: Refresh checksums with SBOM
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum *.tar.gz *.spdx.json > checksums.txt)
+
       - name: Install Cosign
         uses: sigstore/cosign-installer@3454372f43399081ed03b604cb2d021dabca52bb
 
-      - name: Sign checksums with Cosign (keyless OIDC)
+      - name: Sign checksums and SBOM with Cosign (keyless OIDC)
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           cosign sign-blob --yes \
             --bundle dist/checksums.txt.bundle \
             dist/checksums.txt
+          cosign sign-blob --yes \
+            --bundle "dist/botlink_${TAG}.spdx.json.bundle" \
+            "dist/botlink_${TAG}.spdx.json"
 
       - name: Upload release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

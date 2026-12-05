@@ -52,6 +52,13 @@ jobs:
           go vet ./...
           go test -race ./...
 
+      - name: Go security fuzz smoke checks
+        run: |
+          go test -run='^$' -fuzz='^FuzzSanitizeAndRedactSecrets$' -fuzztime=5s ./internal/store
+          go test -run='^$' -fuzz='^FuzzOpenBackupEnvelopeMalformedAndTamper$' -fuzztime=5s ./internal/store
+          go test -run='^$' -fuzz='^FuzzVerifySessionTokenAndSecretComparison$' -fuzztime=5s ./internal/server
+          go test -run='^$' -fuzz='^FuzzMetricsAuthAndClientIPParsing$' -fuzztime=5s ./internal/server
+
       - name: Python SDK tests
         run: python3 -m unittest discover -s sdk/python/tests
 

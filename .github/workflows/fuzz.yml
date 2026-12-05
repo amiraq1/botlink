@@ -1,0 +1,31 @@
+name: Security Fuzzing
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: go.sum
+
+      - name: Run store security fuzz targets
+        run: |
+          go test -run='^$' -fuzz='^FuzzSanitizeAndRedactSecrets$' -fuzztime=20s ./internal/store
+          go test -run='^$' -fuzz='^FuzzOpenBackupEnvelopeMalformedAndTamper$' -fuzztime=20s ./internal/store
+
+      - name: Run server auth & parsing fuzz targets
+        run: |
+          go test -run='^$' -fuzz='^FuzzVerifySessionTokenAndSecretComparison$' -fuzztime=20s ./internal/server
+          go test -run='^$' -fuzz='^FuzzMetricsAuthAndClientIPParsing$' -fuzztime=20s ./internal/server
