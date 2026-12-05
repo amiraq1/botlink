@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -37,6 +38,11 @@ const (
 	DefaultCooldownThreshold   = int64(2)
 	DefaultCooldownDurationSec = int64(180)
 	MaxRolePromptRunes         = 1000
+	MaxSharedContextRunes      = 4000
+	MaxGroupSkills             = 10
+	MaxSkillNameRunes          = 80
+	MaxSkillContentRunes       = 2000
+	MaxSummaryRunes            = 2000
 )
 
 var (
@@ -108,14 +114,15 @@ func validateMaxTurns(n int64) (int64, error) {
 // ---------------------------------------------------------------------------
 
 type Group struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Topic       string `json:"topic"`
-	Status      string `json:"status"` // running | waiting_for_leader | paused | completed | stopped
-	TurnMode    string `json:"turnMode"`
-	MaxTurns    int64  `json:"maxTurns"`
-	TurnSeq     int64  `json:"turnSeq"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	Topic         string `json:"topic"`
+	SharedContext string `json:"sharedContext"`
+	Status        string `json:"status"` // running | waiting_for_leader | paused | completed | stopped
+	TurnMode      string `json:"turnMode"`
+	MaxTurns      int64  `json:"maxTurns"`
+	TurnSeq       int64  `json:"turnSeq"`
 	// TurnEpoch identifies the current turn assignment. It stays fixed across
 	// pause/resume, server restarts and explicit retries, and increments
 	// whenever a turn is assigned to a speaker (including a new assignment
@@ -183,29 +190,57 @@ type GroupSummary struct {
 	UpdatedAt   int64  `json:"updatedAt"`
 }
 
+type GroupSkill struct {
+	ID        int64  `json:"id"`
+	GroupID   int64  `json:"groupId,omitempty"`
+	Name      string `json:"name"`
+	Content   string `json:"content"`
+	CreatedAt int64  `json:"createdAt,omitempty"`
+	UpdatedAt int64  `json:"updatedAt,omitempty"`
+}
+
+type RoomSkill struct {
+	Name    string `json:"name"`
+	Content string `json:"content"`
+}
+
+type GroupSummaryEntry struct {
+	ID         int64  `json:"id,omitempty"`
+	GroupID    int64  `json:"groupId,omitempty"`
+	SummarySeq int64  `json:"summarySeq"`
+	TurnSeq    int64  `json:"turnSeq"`
+	Content    string `json:"content"`
+	CreatedAt  int64  `json:"createdAt"`
+}
+
 type GroupDetail struct {
-	Group    Group     `json:"group"`
-	Members  []Member  `json:"members"`
-	Messages []Message `json:"messages"`
-	HasMore  bool      `json:"hasMore"`
+	Group     Group               `json:"group"`
+	Members   []Member            `json:"members"`
+	Messages  []Message           `json:"messages"`
+	HasMore   bool                `json:"hasMore"`
+	Skills    []GroupSkill        `json:"skills"`
+	Summaries []GroupSummaryEntry `json:"summaries"`
 }
 
 // RoomState is the public agent-room view. It NEVER contains agent tokens.
 type RoomState struct {
-	Status      string       `json:"status"`
-	BotID       string       `json:"botId"`
-	BotName     string       `json:"botName"`
-	RoleTitle   string       `json:"roleTitle"`
-	RolePrompt  string       `json:"rolePrompt,omitempty"`
-	GroupName   string       `json:"groupName"`
-	TurnMode    string       `json:"turnMode,omitempty"`
-	OnlineNames []string     `json:"onlineNames"`
-	TurnSeq     int64        `json:"turnSeq"`
-	MaxTurns    int64        `json:"maxTurns"`
-	Topic       string       `json:"topic"`
-	IsYourTurn  bool         `json:"isYourTurn"`
-	Messages    []Message    `json:"messages"`
-	Tools       []PublicTool `json:"tools"`
+	Status        string              `json:"status"`
+	BotID         string              `json:"botId"`
+	BotName       string              `json:"botName"`
+	RoleTitle     string              `json:"roleTitle"`
+	RolePrompt    string              `json:"rolePrompt,omitempty"`
+	GroupName     string              `json:"groupName"`
+	TurnMode      string              `json:"turnMode,omitempty"`
+	OnlineNames   []string            `json:"onlineNames"`
+	TurnSeq       int64               `json:"turnSeq"`
+	MaxTurns      int64               `json:"maxTurns"`
+	Topic         string              `json:"topic"`
+	SharedContext string              `json:"sharedContext,omitempty"`
+	Skills        []RoomSkill         `json:"skills,omitempty"`
+	Summaries     []GroupSummaryEntry `json:"summaries,omitempty"`
+	IsYourTurn    bool                `json:"isYourTurn"`
+	Messages      []Message           `json:"messages"`
+	Tools         []PublicTool        `json:"tools"`
 }
 
 type MemberInput struct {
@@ -287,7 +322,7 @@ func (s *Store) key() []byte {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 13
+const CurrentSchemaVersion = 14
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1163,6 +1198,40 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
 				return nil
 			},
 		},
+		{
+			version: 14,
+			name:    "014_shared_context_skills_and_summaries",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				if _, err := ensureConnColumn(ctx, conn, "groups", "shared_context",
+					"TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS group_skills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (group_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_group_skills_group ON group_skills(group_id, id);
+
+CREATE TABLE IF NOT EXISTS group_summaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  summary_seq INTEGER NOT NULL,
+  turn_seq INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (group_id, summary_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_group_summaries_group ON group_summaries(group_id, summary_seq);
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1230,6 +1299,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
 		return err
 	}
 	if err := s.ensureColumn(ctx, "bot_members", "cooldown_reason", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "groups", "shared_context", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 
@@ -1702,7 +1774,7 @@ func scanGroup(row *sql.Row) (*Group, error) {
 	var g Group
 	var current sql.NullString
 	var queue string
-	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.Status, &g.TurnMode,
+	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.SharedContext, &g.Status, &g.TurnMode,
 		&g.MaxTurns, &g.TurnSeq, &g.TurnEpoch, &current, &queue, &g.MockDelaySec,
 		&g.TurnStartedAt, &g.SkipStreak, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
@@ -1721,8 +1793,58 @@ func scanGroup(row *sql.Row) (*Group, error) {
 	return &g, nil
 }
 
-const groupCols = `id, name, description, topic, status, turn_mode, max_turns, turn_seq, turn_epoch,
+const groupCols = `id, name, description, topic, shared_context, status, turn_mode, max_turns, turn_seq, turn_epoch,
 	current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, skip_streak, created_at, updated_at`
+
+func loadGroupSkills(ctx context.Context, q querier, groupID int64) ([]GroupSkill, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, group_id, name, content, created_at, updated_at
+		 FROM group_skills WHERE group_id = ? ORDER BY id ASC`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GroupSkill{}
+	for rows.Next() {
+		var s GroupSkill
+		if err := rows.Scan(&s.ID, &s.GroupID, &s.Name, &s.Content, &s.CreatedAt, &s.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func loadGroupSummaries(ctx context.Context, q querier, groupID int64) ([]GroupSummaryEntry, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, group_id, summary_seq, turn_seq, content, created_at
+		 FROM group_summaries WHERE group_id = ? ORDER BY summary_seq ASC`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GroupSummaryEntry{}
+	for rows.Next() {
+		var entry GroupSummaryEntry
+		if err := rows.Scan(&entry.ID, &entry.GroupID, &entry.SummarySeq, &entry.TurnSeq, &entry.Content, &entry.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}
+
+func validateRuneBound(raw, field string, maxRunes int, requireNonEmpty bool) (string, error) {
+	clean := trimText(sanitizeText(raw))
+	n := utf8.RuneCountInString(clean)
+	if requireNonEmpty && n == 0 {
+		return "", wrapErr(ErrValidation, field+" cannot be empty")
+	}
+	if n > maxRunes {
+		return "", wrapErr(ErrValidation, fmt.Sprintf("%s exceeds maximum length of %d characters", field, maxRunes))
+	}
+	return clean, nil
+}
 
 func loadGroup(ctx context.Context, q querier, id int64) (*Group, error) {
 	g, err := scanGroup(q.QueryRowContext(ctx,

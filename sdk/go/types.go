@@ -74,24 +74,41 @@ type PublicTool struct {
 	TimeoutMs   int64           `json:"timeoutMs"`
 }
 
+// RoomSkill describes a shared skill attached to a group for all bots.
+type RoomSkill struct {
+	Name    string `json:"name"`
+	Content string `json:"content"`
+}
+
+// ApprovedSummary is a numbered round summary approved by the admin.
+type ApprovedSummary struct {
+	SummarySeq int64  `json:"summarySeq"`
+	TurnSeq    int64  `json:"turnSeq"`
+	Content    string `json:"content"`
+	CreatedAt  int64  `json:"createdAt"`
+}
+
 // RoomState is the public snapshot returned by GET /api/room/{token}.
 type RoomState struct {
-	Status      RoomStatus   `json:"status"`
-	BotID       string       `json:"botId"`
-	BotName     string       `json:"botName"`
-	RoleTitle   string       `json:"roleTitle"`
-	RolePrompt  string       `json:"rolePrompt,omitempty"`
-	GroupName   string       `json:"groupName"`
-	TurnMode    string       `json:"turnMode,omitempty"`
-	OnlineNames []string     `json:"onlineNames"`
-	TurnSeq     int64        `json:"turnSeq"`
-	MaxTurns    int64        `json:"maxTurns"`
-	Topic       string       `json:"topic"`
-	IsYourTurn  bool         `json:"isYourTurn"`
-	Messages    []Message    `json:"messages"`
-	Tools       []PublicTool `json:"tools"`
-	Tokens      *UsageTokens `json:"tokens,omitempty"`
-	Cost        *UsageCost   `json:"cost,omitempty"`
+	Status        RoomStatus        `json:"status"`
+	BotID         string            `json:"botId"`
+	BotName       string            `json:"botName"`
+	RoleTitle     string            `json:"roleTitle"`
+	RolePrompt    string            `json:"rolePrompt,omitempty"`
+	GroupName     string            `json:"groupName"`
+	TurnMode      string            `json:"turnMode,omitempty"`
+	OnlineNames   []string          `json:"onlineNames"`
+	TurnSeq       int64             `json:"turnSeq"`
+	MaxTurns      int64             `json:"maxTurns"`
+	Topic         string            `json:"topic"`
+	SharedContext string            `json:"sharedContext,omitempty"`
+	Skills        []RoomSkill       `json:"skills,omitempty"`
+	Summaries     []ApprovedSummary `json:"summaries,omitempty"`
+	IsYourTurn    bool              `json:"isYourTurn"`
+	Messages      []Message         `json:"messages"`
+	Tools         []PublicTool      `json:"tools"`
+	Tokens        *UsageTokens      `json:"tokens,omitempty"`
+	Cost          *UsageCost        `json:"cost,omitempty"`
 }
 
 // ReplyRequest is sent to POST /api/room/{token}/reply.
@@ -187,4 +204,37 @@ func FormatPeerMessages(messages []Message, selfBotID string) string {
 		b.WriteString(m.Content)
 	}
 	return b.String()
+}
+
+// FormatRoomContext builds a structured prompt context combining any member role
+// prompt, shared room context, attached skills, approved round summaries, and
+// peer-framed messages.
+func FormatRoomContext(state RoomState) string {
+	var sections []string
+	if rp := strings.TrimSpace(state.RolePrompt); rp != "" {
+		sections = append(sections, "ROLE INSTRUCTIONS:\n"+rp)
+	}
+	if sc := strings.TrimSpace(state.SharedContext); sc != "" {
+		sections = append(sections, "SHARED ROOM CONTEXT:\n"+sc)
+	}
+	if len(state.Skills) > 0 {
+		var sb strings.Builder
+		sb.WriteString("ATTACHED SKILLS:")
+		for _, sk := range state.Skills {
+			fmt.Fprintf(&sb, "\n- %s: %s", sk.Name, sk.Content)
+		}
+		sections = append(sections, sb.String())
+	}
+	if len(state.Summaries) > 0 {
+		var sb strings.Builder
+		sb.WriteString("APPROVED ROUND SUMMARIES:")
+		for _, sm := range state.Summaries {
+			fmt.Fprintf(&sb, "\n#%d (Turn %d): %s", sm.SummarySeq, sm.TurnSeq, sm.Content)
+		}
+		sections = append(sections, sb.String())
+	}
+	if msgs := FormatPeerMessages(state.Messages, state.BotID); msgs != "" {
+		sections = append(sections, msgs)
+	}
+	return strings.Join(sections, "\n\n")
 }

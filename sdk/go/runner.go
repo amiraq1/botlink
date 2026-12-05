@@ -44,6 +44,13 @@ func (tc *TurnContext) PromptMessages() string {
 	return FormatPeerMessages(tc.State.Messages, tc.State.BotID)
 }
 
+// PromptContext returns the full formatted room prompt context including optional
+// role instructions, shared context, attached skills, approved round summaries,
+// and peer-framed messages.
+func (tc *TurnContext) PromptContext() string {
+	return FormatRoomContext(tc.State)
+}
+
 // SetUsage attaches optional Phase 3 token/cost accounting metadata to the
 // outgoing reply. Leave unset when talking to v0.1.0 servers that reject
 // unknown reply fields.

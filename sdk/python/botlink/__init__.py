@@ -9,6 +9,7 @@ from .types import (
     STATUS_STOPPED,
     STATUS_WAITING_FOR_LEADER,
     APIError,
+    ApprovedSummary,
     BadRequestError,
     BotlinkError,
     ConflictError,
@@ -18,6 +19,7 @@ from .types import (
     RateLimitedError,
     ReplyRequest,
     ReplyResponse,
+    RoomSkill,
     RoomState,
     SSEEvent,
     ToolCallRequest,
@@ -26,10 +28,12 @@ from .types import (
     UsageCost,
     UsageTokens,
     format_peer_messages,
+    format_room_context,
 )
 
 __all__ = [
     "APIError",
+    "ApprovedSummary",
     "BadRequestError",
     "BotRunner",
     "BotlinkClient",
@@ -42,6 +46,7 @@ __all__ = [
     "RateLimitedError",
     "ReplyRequest",
     "ReplyResponse",
+    "RoomSkill",
     "RoomState",
     "SSEEvent",
     "STATUS_COMPLETED",
@@ -56,5 +61,6 @@ __all__ = [
     "UsageCost",
     "UsageTokens",
     "format_peer_messages",
+    "format_room_context",
     "run",
 ]

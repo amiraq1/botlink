@@ -64,6 +64,40 @@
     "topic": {
       "type": "string"
     },
+    "sharedContext": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "Optional shared room context configured by the admin (omitted when empty)."
+    },
+    "skills": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Optional attached shared skills (omitted when empty).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "content"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "content": { "type": "string", "minLength": 1, "maxLength": 2000 }
+        }
+      }
+    },
+    "summaries": {
+      "type": "array",
+      "description": "Optional numbered approved round summaries in chronological order (omitted when empty).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["summarySeq", "turnSeq", "content", "createdAt"],
+        "properties": {
+          "summarySeq": { "type": "integer", "minimum": 1 },
+          "turnSeq": { "type": "integer", "minimum": 1 },
+          "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "createdAt": { "type": "integer" }
+        }
+      }
+    },
     "isYourTurn": {
       "type": "boolean"
     },

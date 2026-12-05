@@ -3,6 +3,11 @@ import test from "node:test";
 import {
   type GroupDetail,
   GroupStatus,
+  MAX_GROUP_SKILLS,
+  MAX_SHARED_CONTEXT_CHARS,
+  MAX_SKILL_CONTENT_CHARS,
+  MAX_SKILL_NAME_CHARS,
+  MAX_SUMMARY_CHARS,
   type Message,
   MessageRole,
   TurnMode,
@@ -92,4 +97,26 @@ test("lastRealMessageId ignores optimistic and empty lists", () => {
   assert.equal(lastRealMessageId([]), 0);
   assert.equal(lastRealMessageId([message(-5), message(-2)]), 0);
   assert.equal(lastRealMessageId([message(7), message(-1)]), 7);
+});
+
+test("mergeDetail preserves fresh sharedContext, skills, and summaries alongside size bounds", () => {
+  assert.equal(MAX_SHARED_CONTEXT_CHARS, 4000);
+  assert.equal(MAX_SKILL_NAME_CHARS, 80);
+  assert.equal(MAX_SKILL_CONTENT_CHARS, 2000);
+  assert.equal(MAX_GROUP_SKILLS, 10);
+  assert.equal(MAX_SUMMARY_CHARS, 2000);
+
+  const cached = detail([message(1)], 1);
+  const fresh: GroupDetail = {
+    ...detail([message(1), message(2)], 5),
+    skills: [{ id: 1, name: "Review", content: "Check bounds" }],
+    summaries: [
+      { summarySeq: 1, turnSeq: 1, content: "Round 1 OK", createdAt: 500 },
+    ],
+  };
+  fresh.group.sharedContext = "Common rules";
+  const merged = mergeDetail(cached, fresh);
+  assert.equal(merged?.group.sharedContext, "Common rules");
+  assert.equal(merged?.skills?.length, 1);
+  assert.equal(merged?.summaries?.[0].summarySeq, 1);
 });
