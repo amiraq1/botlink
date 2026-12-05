@@ -57,8 +57,10 @@ function CodeRow({
       </div>
       <p
         dir="ltr"
+        tabIndex={maxHeight ? 0 : undefined}
+        aria-label={maxHeight ? label : undefined}
         className={cn(
-          "code-block scrollbar-thin overflow-y-auto text-start",
+          "code-block scrollbar-thin overflow-y-auto text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
           maxHeight,
         )}
       >

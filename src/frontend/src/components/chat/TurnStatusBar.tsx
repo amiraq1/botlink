@@ -1,7 +1,15 @@
 import type { GroupControls } from "@/components/chat/useGroupControls";
+import { Badge } from "@/components/ui/badge";
 import { useSkipTurn } from "@/hooks/useAdminQueries";
 import { type GroupDetail, GroupStatus } from "@/lib/api";
-import { accentClass, clampTurn, formatNumberAr } from "@/lib/convert";
+import {
+  accentClass,
+  clampTurn,
+  formatNumberAr,
+  groupStatusLabelAr,
+  groupStatusTone,
+  turnModeLabelAr,
+} from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import {
   CheckCircle2,
@@ -11,6 +19,13 @@ import {
   SkipForward,
 } from "lucide-react";
 import type { ReactNode } from "react";
+
+const STATUS_BADGE_TONE = {
+  live: "success",
+  waiting: "warning",
+  paused: "primary",
+  ended: "muted",
+} as const;
 
 function TypingDots() {
   return (
@@ -26,31 +41,37 @@ function TypingDots() {
   );
 }
 
-function Row({
+function StatusRow({
   icon,
   children,
   action,
   ocid,
+  meta,
 }: {
   icon: ReactNode;
   children: ReactNode;
   action?: ReactNode;
   ocid: string;
+  meta: ReactNode;
 }) {
   return (
-    <div
+    <output
       data-ocid={ocid}
-      aria-live="polite"
-      className="mx-auto flex min-h-12 w-full max-w-3xl items-center gap-2.5 px-4 py-2 text-sm"
+      className="mx-auto flex min-h-11 w-full max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5 text-sm md:px-6"
     >
-      {icon}
-      <div className="min-w-0 flex-1 truncate">{children}</div>
-      {action}
-    </div>
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        {icon}
+        <div className="min-w-0 truncate">{children}</div>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {meta}
+        {action}
+      </div>
+    </output>
   );
 }
 
-/** Live status strip above the composer: whose turn it is, or the paused/ended state. */
+/** Live status strip above the composer: turn n/max, active speaker, mode and status badge. */
 export default function TurnStatusBar({
   detail,
   controls,
@@ -61,6 +82,34 @@ export default function TurnStatusBar({
   const skip = useSkipTurn();
   const { group, members } = detail;
   const current = members.find((m) => m.botId === group.currentTurnBotId);
+  const turn = clampTurn(group.turnSeq, group.maxTurns);
+  const badgeTone = STATUS_BADGE_TONE[groupStatusTone(group.status)];
+
+  const meta = (
+    <div className="flex items-center gap-1.5 text-2xs">
+      <Badge
+        data-ocid="groupchat.status_badge"
+        tone={badgeTone}
+        size="sm"
+        dot
+        pulse={group.status === GroupStatus.running}
+      >
+        {groupStatusLabelAr(group.status)}
+      </Badge>
+      <span
+        data-ocid="groupchat.turn_counter"
+        className="font-mono text-foreground-secondary tabular"
+      >
+        {formatNumberAr(turn)}/{formatNumberAr(group.maxTurns)}
+      </span>
+      <span aria-hidden="true" className="hidden text-border-strong sm:inline">
+        ·
+      </span>
+      <span className="hidden text-muted-foreground sm:inline">
+        {turnModeLabelAr(group.turnMode)}
+      </span>
+    </div>
+  );
 
   switch (group.status) {
     case GroupStatus.running:
@@ -69,10 +118,14 @@ export default function TurnStatusBar({
           className="admin-statusbar shrink-0"
           data-ocid="groupchat.status_bar"
         >
-          <Row
+          <StatusRow
             ocid="groupchat.turn_status"
+            meta={meta}
             icon={
-              <span className="size-2 shrink-0 animate-pulse rounded-full bg-success motion-reduce:animate-none" />
+              <span
+                aria-hidden="true"
+                className="size-2 shrink-0 animate-pulse rounded-full bg-success motion-reduce:animate-none"
+              />
             }
             action={
               current ? (
@@ -99,7 +152,9 @@ export default function TurnStatusBar({
                   "inline-flex items-center gap-1.5",
                 )}
               >
-                <span className="font-bold text-bot">{current.name}</span>
+                <span className="font-bold text-bot">
+                  <bdi>{current.name}</bdi>
+                </span>
                 <span className="text-muted-foreground">يكتب الآن...</span>
                 <span className="text-bot">
                   <TypingDots />
@@ -110,7 +165,7 @@ export default function TurnStatusBar({
                 جارٍ اختيار الدور التالي...
               </span>
             )}
-          </Row>
+          </StatusRow>
           {skip.isError ? (
             <p
               role="alert"
@@ -128,8 +183,9 @@ export default function TurnStatusBar({
           className="admin-statusbar shrink-0"
           data-ocid="groupchat.status_bar"
         >
-          <Row
+          <StatusRow
             ocid="groupchat.turn_status"
+            meta={meta}
             icon={
               <Hourglass
                 aria-hidden="true"
@@ -140,7 +196,7 @@ export default function TurnStatusBar({
             <span className="text-muted-foreground">
               بانتظار توجيهك للمجموعة...
             </span>
-          </Row>
+          </StatusRow>
         </div>
       );
     case GroupStatus.paused:
@@ -149,8 +205,9 @@ export default function TurnStatusBar({
           className="admin-statusbar shrink-0"
           data-ocid="groupchat.status_bar"
         >
-          <Row
+          <StatusRow
             ocid="groupchat.turn_status"
+            meta={meta}
             icon={
               <PauseCircle
                 aria-hidden="true"
@@ -170,7 +227,7 @@ export default function TurnStatusBar({
             }
           >
             <span className="text-muted-foreground">المجموعة متوقفة مؤقتاً</span>
-          </Row>
+          </StatusRow>
         </div>
       );
     case GroupStatus.completed:
@@ -179,8 +236,9 @@ export default function TurnStatusBar({
           className="admin-statusbar shrink-0"
           data-ocid="groupchat.status_bar"
         >
-          <Row
+          <StatusRow
             ocid="groupchat.turn_status"
+            meta={meta}
             icon={
               <CheckCircle2
                 aria-hidden="true"
@@ -189,11 +247,10 @@ export default function TurnStatusBar({
             }
           >
             <span className="text-muted-foreground">
-              اكتملت المحادثة (
-              {formatNumberAr(clampTurn(group.turnSeq, group.maxTurns))}/
+              اكتملت المحادثة ({formatNumberAr(turn)}/
               {formatNumberAr(group.maxTurns)} دور)
             </span>
-          </Row>
+          </StatusRow>
         </div>
       );
     case GroupStatus.stopped:
@@ -202,8 +259,9 @@ export default function TurnStatusBar({
           className="admin-statusbar shrink-0"
           data-ocid="groupchat.status_bar"
         >
-          <Row
+          <StatusRow
             ocid="groupchat.turn_status"
+            meta={meta}
             icon={
               <Power
                 aria-hidden="true"
@@ -214,7 +272,7 @@ export default function TurnStatusBar({
             <span className="text-muted-foreground">
               تم إيقاف المجموعة نهائياً
             </span>
-          </Row>
+          </StatusRow>
         </div>
       );
   }

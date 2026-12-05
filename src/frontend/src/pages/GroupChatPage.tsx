@@ -185,25 +185,27 @@ function Chat({
 
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Mobile / tablet tabs */}
-          <div
-            role="tablist"
-            aria-label="عرض المجموعة"
-            className="flex shrink-0 items-center gap-1 border-b border-border bg-surface/50 px-2 py-1.5 xl:hidden"
-          >
-            <TabButton
-              active={mobileView === "chat"}
-              onClick={() => setMobileView("chat")}
-              icon={<MessageSquare aria-hidden="true" className="size-3.5" />}
-              label="الدردشة"
-              ocid="groupchat.tab_chat"
-            />
-            <TabButton
-              active={mobileView === "members"}
-              onClick={() => setMobileView("members")}
-              icon={<Users aria-hidden="true" className="size-3.5" />}
-              label={`الأعضاء (${formatNumberAr(detail.members.length)})`}
-              ocid="groupchat.tab_members"
-            />
+          <div className="flex shrink-0 items-center gap-1 border-b border-border bg-surface/50 px-2 py-1.5 xl:hidden">
+            <div
+              role="tablist"
+              aria-label="عرض المجموعة"
+              className="flex min-w-0 flex-[2] items-center gap-1"
+            >
+              <TabButton
+                active={mobileView === "chat"}
+                onClick={() => setMobileView("chat")}
+                icon={<MessageSquare aria-hidden="true" className="size-3.5" />}
+                label="الدردشة"
+                ocid="groupchat.tab_chat"
+              />
+              <TabButton
+                active={mobileView === "members"}
+                onClick={() => setMobileView("members")}
+                icon={<Users aria-hidden="true" className="size-3.5" />}
+                label={`الأعضاء (${formatNumberAr(detail.members.length)})`}
+                ocid="groupchat.tab_members"
+              />
+            </div>
             <button
               type="button"
               data-ocid="groupchat.tab_controls"

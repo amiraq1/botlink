@@ -57,9 +57,9 @@ export default function ChatTopBar({
   return (
     <header
       data-ocid="groupchat.topbar"
-      className="admin-topbar z-20 flex shrink-0 flex-col gap-2 px-2 py-2 md:px-4"
+      className="admin-topbar sticky top-0 z-20 flex shrink-0 flex-col gap-1.5 px-2.5 py-2 md:px-4"
     >
-      <div className="flex items-center gap-2 md:gap-3">
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:gap-3">
         <Tooltip label="العودة إلى المجموعات">
           <Link
             to="/admin"
@@ -87,8 +87,8 @@ export default function ChatTopBar({
           <h1 className="truncate font-display text-base font-bold leading-tight text-foreground md:text-lg">
             {group.name}
           </h1>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-nowrap text-2xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1">
               <span
                 aria-hidden="true"
                 className={cn(
@@ -106,23 +106,29 @@ export default function ChatTopBar({
             <span className="font-mono tabular">
               الدور {formatNumberAr(turn)}/{formatNumberAr(group.maxTurns)}
             </span>
-            <span aria-hidden="true" className="text-border-strong">
+            <span
+              aria-hidden="true"
+              className="hidden text-border-strong sm:inline"
+            >
               ·
             </span>
             <span className="hidden sm:inline">
               {turnModeLabelAr(group.turnMode)}
             </span>
-            <span className="hidden sm:inline" aria-hidden="true">
+            <span aria-hidden="true" className="text-border-strong">
               ·
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-1.5 rounded-full bg-success" />
+            <span className="inline-flex items-center gap-1">
+              <span
+                aria-hidden="true"
+                className="size-1.5 rounded-full bg-success"
+              />
               {formatNumberAr(onlineCount)} متصل
             </span>
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ms-auto flex shrink-0 items-center gap-1.5">
           <span data-ocid="groupchat.sse_status" className="hidden md:block">
             <Badge
               tone={connected ? "success" : "warning"}

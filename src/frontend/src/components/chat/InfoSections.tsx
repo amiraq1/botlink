@@ -113,7 +113,7 @@ export function ControlsSection({ controls }: { controls: GroupControls }) {
           disabled={controls.busy || controls.ended}
           className={cn(
             CTRL,
-            "col-span-2 border-destructive bg-destructive text-destructive-foreground hover:opacity-90",
+            "col-span-2 border-destructive bg-destructive font-bold text-background hover:opacity-90",
           )}
         >
           <Power aria-hidden="true" className="size-4" />
