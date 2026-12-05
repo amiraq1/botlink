@@ -39,6 +39,9 @@ jobs:
       - name: Python SDK tests
         run: python3 -m unittest discover -s sdk/python/tests
 
+      - name: Templates & Examples tests
+        run: python3 -m unittest discover -s tests/templates_examples
+
       - uses: pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9
         with:
           version: 10.26.1
