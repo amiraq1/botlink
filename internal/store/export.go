@@ -33,8 +33,8 @@ type RoomExportEvent struct {
 
 var (
 	urlTokenSegRe    = regexp.MustCompile(`(?i)(/(?:a|api/room)/)([A-Za-z0-9._~-]{6,})`)
-	authHeaderRe     = regexp.MustCompile(`(?i)((?:authorization|x-api-key|x-metrics-token|x-botlink-signature|cookie|set-cookie)\s*[:=]\s*)(?:(?:bearer|basic)\s+)?([^\s"',;\r\n]+)`)
-	kvSecretRe       = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|private[_-]?key|agent[_-]?token|webhook[_-]?secret|session[_-]?secret|encryption[_-]?key)\s*[:=]\s*["']?)([^\s"',;}\r\n]+)`)
+	authHeaderRe     = regexp.MustCompile(`(?i)((?:authorization|x-api-key|x-metrics-token|x-botlink-signature|cookie|set-cookie)[ \t]*[:=][ \t]*)(?:(?:bearer|basic)[ \t]+)?([^\s"',;\r\n]+)`)
+	kvSecretRe       = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|private[_-]?key|agent[_-]?token|webhook[_-]?secret|session[_-]?secret|encryption[_-]?key)[ \t]*[:=][ \t]*["']?)([^\s"',;}\r\n]+)`)
 	prefixedSecretRe = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|botlink_[A-Za-z0-9_-]{12,})\b`)
 )
 

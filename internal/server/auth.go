@@ -38,15 +38,15 @@ func verifySessionToken(secret []byte, token string, now time.Time) (string, boo
 	if len(parts) != 3 {
 		return "", false
 	}
-	expBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	expBytes, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
 	if err != nil {
 		return "", false
 	}
-	idBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	idBytes, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
 	if err != nil {
 		return "", false
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
 	if err != nil {
 		return "", false
 	}
