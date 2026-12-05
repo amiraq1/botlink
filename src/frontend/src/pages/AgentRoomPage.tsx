@@ -89,13 +89,24 @@ export default function AgentRoomPage({ token }: { token: string }) {
         <PolicyBox />
         <StatusBox room={data} status={status} />
         {isError ? (
-          <p
+          <div
             role="alert"
             data-ocid="room.sync_error_state"
-            className="border-2 border-foreground bg-card px-4 py-3 font-mono text-sm font-bold text-destructive"
+            className="flex flex-wrap items-center justify-between gap-3 border-2 border-foreground bg-card px-4 py-3"
           >
-            Connection error while refreshing room state.
-          </p>
+            <p className="font-mono text-sm font-bold text-destructive">
+              Connection error while refreshing room state.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              data-ocid="room.sync_retry_button"
+              onClick={() => void refetch()}
+              className="h-9 rounded-none border-2 border-foreground bg-foreground px-4 font-mono text-xs font-extrabold uppercase tracking-wider text-background shadow-none hover:border-foreground hover:bg-foreground/85 hover:text-background hover:shadow-none"
+            >
+              Try Again
+            </Button>
+          </div>
         ) : null}
         {showReply && (
           <ReplyForm

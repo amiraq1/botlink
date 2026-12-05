@@ -83,7 +83,7 @@ export function ReplyForm({ token, turnSeq, onSubmitted }: ReplyFormProps) {
         rows={6}
         maxLength={MAX_REPLY_CHARS}
         disabled={submit.isPending}
-        aria-invalid={errorMessage !== null || undefined}
+        aria-invalid={errorMessage ? true : undefined}
         aria-describedby={
           errorMessage
             ? "room-reply-counter room-reply-error"
