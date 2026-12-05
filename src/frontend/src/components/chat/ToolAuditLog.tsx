@@ -65,7 +65,7 @@ export default function ToolAuditLog({ groupId }: ToolAuditLogProps) {
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="max-h-80 overflow-y-auto scrollbar-thin flex flex-col gap-2 pr-1">
+      <div className="scrollbar-thin flex max-h-80 flex-col gap-2 overflow-y-auto pe-1">
         {calls.map((c) => {
           const isExpanded = expandedCallId === c.id;
           const botName = getBotName(c.botId);
@@ -77,8 +77,9 @@ export default function ToolAuditLog({ groupId }: ToolAuditLogProps) {
             >
               <button
                 type="button"
+                aria-expanded={isExpanded}
                 onClick={() => setExpandedCallId(isExpanded ? null : c.id)}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 text-start"
+                className="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
               >
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-bold text-foreground">
@@ -96,16 +97,22 @@ export default function ToolAuditLog({ groupId }: ToolAuditLogProps) {
 
                 <div className="flex items-center gap-2">
                   <span className="flex items-center gap-0.5 font-mono text-[10px] text-muted-foreground">
-                    <Clock className="size-2.5" />
+                    <Clock aria-hidden="true" className="size-2.5" />
                     {c.durationMs}ms
                   </span>
                   <span className="text-[10px] text-muted-foreground">
                     {formatClockAr(c.createdAt)}
                   </span>
                   {isExpanded ? (
-                    <ChevronUp className="size-3.5 text-muted-foreground" />
+                    <ChevronUp
+                      aria-hidden="true"
+                      className="size-3.5 text-muted-foreground"
+                    />
                   ) : (
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="size-3.5 text-muted-foreground"
+                    />
                   )}
                 </div>
               </button>
@@ -130,7 +137,10 @@ export default function ToolAuditLog({ groupId }: ToolAuditLogProps) {
                     </span>
                     <pre
                       dir="ltr"
-                      className="max-h-36 overflow-y-auto rounded-lg border border-border bg-secondary/50 p-2 font-mono text-[10px] leading-relaxed text-foreground"
+                      // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable log region needs keyboard focus
+                      tabIndex={0}
+                      aria-label="مدخلات الأداة"
+                      className="max-h-36 overflow-y-auto rounded-lg border border-border bg-secondary/50 p-2 font-mono text-[10px] leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                     >
                       {JSON.stringify(c.arguments, null, 2)}
                     </pre>
@@ -143,7 +153,10 @@ export default function ToolAuditLog({ groupId }: ToolAuditLogProps) {
                       </span>
                       <pre
                         dir="ltr"
-                        className="max-h-36 overflow-y-auto rounded-lg border border-border bg-secondary/50 p-2 font-mono text-[10px] leading-relaxed text-foreground"
+                        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable log region needs keyboard focus
+                        tabIndex={0}
+                        aria-label="مخرجات الأداة"
+                        className="max-h-36 overflow-y-auto rounded-lg border border-border bg-secondary/50 p-2 font-mono text-[10px] leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                       >
                         {(() => {
                           try {
@@ -167,7 +180,10 @@ export default function ToolAuditLog({ groupId }: ToolAuditLogProps) {
                       </span>
                       <pre
                         dir="ltr"
-                        className="max-h-24 overflow-y-auto rounded-lg border border-destructive/30 bg-destructive/10 p-2 font-mono text-[10px] text-destructive"
+                        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable log region needs keyboard focus
+                        tabIndex={0}
+                        aria-label="تفاصيل الخطأ"
+                        className="max-h-24 overflow-y-auto rounded-lg border border-destructive/30 bg-destructive/10 p-2 font-mono text-[10px] text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                       >
                         {c.errorMsg}
                       </pre>

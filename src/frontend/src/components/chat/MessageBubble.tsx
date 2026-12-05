@@ -2,6 +2,13 @@ import BotAvatar from "@/components/chat/BotAvatar";
 import { writeClipboard } from "@/components/chat/CopyButton";
 import { type Message, type MessageId, MessageRole } from "@/lib/api";
 import {
+  type FormattedBlock,
+  parseInlineCode,
+  parseMessageBlocks,
+  sliceFormattedBlocks,
+} from "@/lib/chatFormat";
+import {
+  LONG_MESSAGE_LINE_LIMIT,
   type MentionMember,
   countMessageLines,
   parseMessageMentions,
@@ -32,7 +39,7 @@ function highlightKeyword(
   query: string,
   inLeaderBubble: boolean,
   keyPrefix: string,
-) {
+): ReactNode {
   const needle = query.trim();
   if (!needle) return text;
   const lower = text.toLowerCase();
@@ -52,7 +59,7 @@ function highlightKeyword(
         className={cn(
           "rounded-sm px-0.5",
           inLeaderBubble
-            ? "bg-background/85 font-semibold text-warning"
+            ? "bg-background/90 font-semibold text-warning"
             : "bg-warning/30 text-foreground",
         )}
       >
@@ -67,35 +74,247 @@ function highlightKeyword(
   return parts;
 }
 
-function renderMessageContent(
-  content: string,
+function renderInlineContent(
+  text: string,
   members: readonly MentionMember[],
   inLeaderBubble: boolean,
   searchQuery: string,
-) {
-  const segments = parseMessageMentions(content, members);
-  if (segments.length === 1 && segments[0].type === "text") {
-    return highlightKeyword(content, searchQuery, inLeaderBubble, "plain");
-  }
-  return segments.map((segment, idx) =>
-    segment.type === "text" ? (
-      highlightKeyword(segment.value, searchQuery, inLeaderBubble, `seg-${idx}`)
-    ) : (
-      <bdi
-        key={`${idx}-${segment.member.botId}`}
-        dir="auto"
-        data-mention="true"
-        className={cn(
-          accentClass(segment.member.accentColor, segment.member.name),
-          "mx-0.5 inline-flex items-center rounded-md border px-1.5 py-0.5 text-[0.9em] font-semibold leading-none text-bot",
-          inLeaderBubble
-            ? "border-[oklch(var(--bot-accent)/0.6)] bg-background/90"
-            : "border-[oklch(var(--bot-accent)/0.5)] bg-background/80",
-        )}
+  keyPrefix: string,
+): ReactNode {
+  const inlineParts = parseInlineCode(text);
+  let partOffset = 0;
+  return inlineParts.map((part) => {
+    const partPos = partOffset;
+    partOffset += part.value.length;
+    if (part.type === "code") {
+      return (
+        <code
+          key={`${keyPrefix}-c-${partPos}`}
+          dir="ltr"
+          className={cn(
+            "mx-0.5 inline-block max-w-full break-all rounded-md border px-1.5 py-0.5 font-mono text-[0.86em]",
+            inLeaderBubble
+              ? "border-border/60 bg-background/85 text-foreground"
+              : "border-border bg-background/75 text-foreground",
+          )}
+        >
+          {highlightKeyword(
+            part.value,
+            searchQuery,
+            inLeaderBubble,
+            `${keyPrefix}-c-${partPos}`,
+          )}
+        </code>
+      );
+    }
+
+    const segments = parseMessageMentions(part.value, members);
+    if (segments.length === 1 && segments[0].type === "text") {
+      return highlightKeyword(
+        part.value,
+        searchQuery,
+        inLeaderBubble,
+        `${keyPrefix}-t-${partPos}`,
+      );
+    }
+
+    let segOffset = 0;
+    return segments.map((segment) => {
+      const segPos = segOffset;
+      segOffset += segment.value.length;
+      return segment.type === "text" ? (
+        highlightKeyword(
+          segment.value,
+          searchQuery,
+          inLeaderBubble,
+          `${keyPrefix}-t-${partPos}-${segPos}`,
+        )
+      ) : (
+        <bdi
+          key={`${keyPrefix}-m-${partPos}-${segPos}-${segment.member.botId}`}
+          dir="auto"
+          data-mention="true"
+          className={cn(
+            accentClass(segment.member.accentColor, segment.member.name),
+            "mx-0.5 inline-flex items-center rounded-md border px-1.5 py-0.5 text-[0.9em] font-semibold leading-none text-bot",
+            inLeaderBubble
+              ? "border-[oklch(var(--bot-accent)/0.6)] bg-background/90"
+              : "border-[oklch(var(--bot-accent)/0.5)] bg-background/80",
+          )}
+        >
+          {highlightKeyword(
+            segment.value,
+            searchQuery,
+            inLeaderBubble,
+            `${keyPrefix}-mb-${partPos}-${segPos}`,
+          )}
+        </bdi>
+      );
+    });
+  });
+}
+
+function CodeBlockView({
+  lang,
+  code,
+  inLeaderBubble,
+  searchQuery,
+  keyPrefix,
+}: {
+  lang: string;
+  code: string;
+  inLeaderBubble: boolean;
+  searchQuery: string;
+  keyPrefix: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  const handleCopyCode = async () => {
+    const ok = await writeClipboard(code);
+    if (!ok) return;
+    setCopied(true);
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div
+      dir="ltr"
+      data-ocid="groupchat.code_block"
+      className={cn(
+        "min-w-0 max-w-full overflow-hidden rounded-xl border text-start",
+        inLeaderBubble
+          ? "border-border/70 bg-background/90 text-foreground"
+          : "border-border bg-background/80 text-foreground",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-1">
+        <span className="font-mono text-2xs font-semibold text-muted-foreground">
+          {lang || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopyCode}
+          aria-label={copied ? "تم نسخ كتلة الكود" : "نسخ كتلة الكود"}
+          className={cn(
+            "inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-full px-2 text-2xs font-medium transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+            copied
+              ? "text-success"
+              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+          )}
+        >
+          {copied ? (
+            <Check aria-hidden="true" className="size-3.5" />
+          ) : (
+            <Copy aria-hidden="true" className="size-3.5" />
+          )}
+          <span>{copied ? "تم النسخ" : "نسخ"}</span>
+        </button>
+      </div>
+      <pre
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable code block needs keyboard focus for horizontal scrolling
+        tabIndex={0}
+        aria-label="كتلة كود برمجي قابلة للتمرير"
+        className="scrollbar-thin max-w-full overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
       >
-        {segment.value}
-      </bdi>
-    ),
+        <code>
+          {highlightKeyword(
+            code,
+            searchQuery,
+            inLeaderBubble,
+            `${keyPrefix}-code`,
+          )}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+function renderFormattedBlocks(
+  blocks: readonly FormattedBlock[],
+  members: readonly MentionMember[],
+  inLeaderBubble: boolean,
+  searchQuery: string,
+  clampSingleParagraph: boolean,
+) {
+  let blockOffset = 0;
+  return (
+    <div className="min-w-0 max-w-full space-y-2">
+      {blocks.map((block) => {
+        const blockPos = blockOffset;
+        if (block.type === "code_block") {
+          blockOffset += block.code.length + 1;
+          return (
+            <CodeBlockView
+              key={`cb-${blockPos}`}
+              lang={block.lang}
+              code={block.code}
+              inLeaderBubble={inLeaderBubble}
+              searchQuery={searchQuery}
+              keyPrefix={`b-${blockPos}`}
+            />
+          );
+        }
+
+        if (block.type === "list") {
+          const ListTag = block.ordered ? "ol" : "ul";
+          let itemOffset = 0;
+          blockOffset += block.items.join("\n").length + 1;
+          return (
+            <ListTag
+              key={`list-${blockPos}`}
+              dir="auto"
+              className={cn(
+                "space-y-1 ps-5",
+                block.ordered ? "list-decimal" : "list-disc",
+              )}
+            >
+              {block.items.map((item) => {
+                const itemPos = itemOffset;
+                itemOffset += item.length + 1;
+                return (
+                  <li
+                    key={`li-${blockPos}-${itemPos}`}
+                    className="break-words [overflow-wrap:anywhere]"
+                  >
+                    {renderInlineContent(
+                      item,
+                      members,
+                      inLeaderBubble,
+                      searchQuery,
+                      `b-${blockPos}-i-${itemPos}`,
+                    )}
+                  </li>
+                );
+              })}
+            </ListTag>
+          );
+        }
+
+        blockOffset += block.text.length + 1;
+        return (
+          <p
+            key={`p-${blockPos}`}
+            dir="auto"
+            className={cn(
+              "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+              clampSingleParagraph && blockPos === 0 && "line-clamp-[16]",
+            )}
+          >
+            {renderInlineContent(
+              block.text,
+              members,
+              inLeaderBubble,
+              searchQuery,
+              `b-${blockPos}`,
+            )}
+          </p>
+        );
+      })}
+    </div>
   );
 }
 
@@ -252,9 +471,34 @@ function MessageBubble({
   );
   const collapsed = isLong && !expanded;
 
-  const renderedContent = useMemo(
-    () => renderMessageContent(message.content, members, isLeader, searchQuery),
-    [message.content, members, isLeader, searchQuery],
+  const parsedBlocks = useMemo(
+    () => (isSystem ? [] : parseMessageBlocks(message.content)),
+    [isSystem, message.content],
+  );
+
+  const visibleBlocks = useMemo(() => {
+    if (isSystem) return [];
+    if (!collapsed) return parsedBlocks;
+    return sliceFormattedBlocks(parsedBlocks, LONG_MESSAGE_LINE_LIMIT);
+  }, [collapsed, isSystem, parsedBlocks]);
+
+  const clampSingleParagraph =
+    collapsed &&
+    visibleBlocks.length === 1 &&
+    visibleBlocks[0].type === "paragraph";
+
+  const systemContent = useMemo(
+    () =>
+      isSystem
+        ? renderInlineContent(
+            message.content,
+            members,
+            false,
+            searchQuery,
+            "sys",
+          )
+        : null,
+    [isSystem, members, message.content, searchQuery],
   );
 
   const handleToggleExpand = () => {
@@ -296,7 +540,7 @@ function MessageBubble({
             dir="auto"
             className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
           >
-            {renderedContent}
+            {systemContent}
           </p>
           <time
             dateTime={new Date(message.createdAt).toISOString()}
@@ -318,8 +562,8 @@ function MessageBubble({
       className={cn(
         "mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         isLeader
-          ? "border-border/60 bg-background/80 text-foreground hover:bg-background/95"
-          : "border-border bg-surface/80 text-foreground hover:bg-elevated",
+          ? "border-border/60 bg-background/85 text-foreground hover:bg-background"
+          : "border-border bg-surface/85 text-foreground hover:bg-elevated",
       )}
     >
       {expanded ? (
@@ -366,10 +610,10 @@ function MessageBubble({
               {highlightBadge}
             </div>
           ) : null}
-          <div className="flex items-end gap-2">
+          <div className="flex min-w-0 max-w-full items-end gap-2">
             <div
               className={cn(
-                "bubble-leader min-w-0 px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
+                "bubble-leader min-w-0 max-w-full px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
                 highlighted &&
                   "ring-2 ring-warning/80 ring-offset-2 ring-offset-background",
                 !highlighted &&
@@ -378,15 +622,13 @@ function MessageBubble({
               )}
               style={grouped ? undefined : { borderStartEndRadius: 6 }}
             >
-              <p
-                dir="auto"
-                className={cn(
-                  "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
-                  collapsed && "line-clamp-[16]",
-                )}
-              >
-                {renderedContent}
-              </p>
+              {renderFormattedBlocks(
+                visibleBlocks,
+                members,
+                true,
+                searchQuery,
+                clampSingleParagraph,
+              )}
               {expandButton}
             </div>
             {time}
@@ -440,10 +682,10 @@ function MessageBubble({
             {highlightBadge}
           </div>
         ) : null}
-        <div className="flex items-end gap-2">
+        <div className="flex min-w-0 max-w-full items-end gap-2">
           <div
             className={cn(
-              "bubble-bot min-w-0 px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
+              "bubble-bot min-w-0 max-w-full px-4 py-2.5 text-base leading-relaxed transition-shadow duration-fast",
               !grouped && "bubble-tail",
               highlighted &&
                 "ring-2 ring-warning/80 ring-offset-2 ring-offset-background",
@@ -452,15 +694,13 @@ function MessageBubble({
                 "ring-2 ring-primary/80 ring-offset-2 ring-offset-background",
             )}
           >
-            <p
-              dir="auto"
-              className={cn(
-                "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
-                collapsed && "line-clamp-[16]",
-              )}
-            >
-              {renderedContent}
-            </p>
+            {renderFormattedBlocks(
+              visibleBlocks,
+              members,
+              false,
+              searchQuery,
+              clampSingleParagraph,
+            )}
             {expandButton}
           </div>
           {time}

@@ -22,7 +22,7 @@ export function KillSwitchDialog({ controls }: { controls: GroupControls }) {
         data-ocid="groupchat.kill_dialog"
         className="border-border bg-card text-foreground sm:max-w-md"
       >
-        <AlertDialogHeader className="text-right sm:text-right">
+        <AlertDialogHeader className="text-start sm:text-start">
           <AlertDialogTitle
             data-testid="kill-switch-title"
             className="font-display text-lg font-bold text-destructive"
