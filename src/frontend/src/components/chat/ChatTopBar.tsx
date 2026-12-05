@@ -60,7 +60,7 @@ export default function ChatTopBar({
       className="admin-topbar sticky top-0 z-20 flex shrink-0 flex-col gap-1.5 px-2.5 py-2 md:px-4"
     >
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:gap-3">
-        <Tooltip label="العودة إلى المجموعات">
+        <Tooltip label="العودة إلى المجموعات" side="bottom" align="start">
           <Link
             to="/admin"
             data-ocid="groupchat.back_button"
@@ -145,7 +145,7 @@ export default function ChatTopBar({
             </Badge>
           </span>
 
-          <Tooltip label="لوحة التحكم">
+          <Tooltip label="لوحة التحكم" side="bottom" align="end">
             <button
               type="button"
               data-ocid="groupchat.controls_button"
@@ -160,7 +160,7 @@ export default function ChatTopBar({
             </button>
           </Tooltip>
 
-          <Tooltip label="معلومات المجموعة">
+          <Tooltip label="معلومات المجموعة" side="bottom" align="end">
             <button
               type="button"
               data-ocid="groupchat.info_button"

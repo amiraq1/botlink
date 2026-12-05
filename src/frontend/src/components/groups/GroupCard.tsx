@@ -23,6 +23,7 @@ import {
   Repeat,
   Users,
 } from "lucide-react";
+import { memo } from "react";
 
 const TONE: Record<
   StatusTone,
@@ -95,7 +96,7 @@ function MemberAvatarStack({ memberCount }: { memberCount: number }) {
   );
 }
 
-export default function GroupCard({
+function GroupCard({
   group,
   position,
 }: {
@@ -125,14 +126,14 @@ export default function GroupCard({
           <MemberAvatarStack memberCount={group.memberCount} />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-baseline gap-2">
-              <h3 className="min-w-0 truncate font-display text-base font-bold leading-snug text-foreground">
+              <h3 className="min-w-0 max-w-full font-display text-base font-bold leading-snug text-foreground">
                 <Link
                   to="/admin/g/$id"
                   params={{ id: group.id.toString() }}
                   data-ocid={`${ocid}.open_link`}
-                  className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+                  className="inline-flex min-h-6 max-w-full min-w-0 items-center rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
                 >
-                  {group.name}
+                  <span className="truncate">{group.name}</span>
                 </Link>
               </h3>
               <span
@@ -179,15 +180,17 @@ export default function GroupCard({
           aria-valuemax={total}
           aria-valuenow={turn}
           aria-label={`تقدم الأدوار ${turnProgressText(turn, total)}`}
-          className="h-1.5 overflow-hidden rounded-full bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="-my-1.5 flex h-6 items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-slow ease-out",
-              BAR[statusTone],
-            )}
-            style={{ width: `${pct}%` }}
-          />
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+            <div
+              className={cn(
+                "h-full rounded-full transition-[width] duration-slow ease-out",
+                BAR[statusTone],
+              )}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
         </div>
       </div>
 
@@ -232,3 +235,5 @@ export default function GroupCard({
 function turnProgressText(turn: number, total: number): string {
   return `الدور ${formatNumberAr(turn)} من ${formatNumberAr(total)}`;
 }
+
+export default memo(GroupCard);
