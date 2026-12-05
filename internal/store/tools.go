@@ -333,7 +333,7 @@ func scanToolCallRows(rows *sql.Rows) ([]ToolCall, error) {
 	return calls, nil
 }
 
-func loadToolCallByIDConn(ctx context.Context, conn *sql.Conn, id int64) (*ToolCall, error) {
+func loadToolCallByIDConn(ctx context.Context, conn sqlExecutor, id int64) (*ToolCall, error) {
 	rows, err := conn.QueryContext(ctx, toolCallJoin+" WHERE tc.id = ?", id)
 	if err != nil {
 		return nil, err
@@ -349,7 +349,7 @@ func loadToolCallByIDConn(ctx context.Context, conn *sql.Conn, id int64) (*ToolC
 	return &calls[0], nil
 }
 
-func loadToolCallByCallIDConn(ctx context.Context, conn *sql.Conn, groupID int64, botID, callID string) (*ToolCall, error) {
+func loadToolCallByCallIDConn(ctx context.Context, conn sqlExecutor, groupID int64, botID, callID string) (*ToolCall, error) {
 	rows, err := conn.QueryContext(ctx,
 		toolCallJoin+" WHERE tc.group_id = ? AND tc.bot_id = ? AND tc.call_id = ?",
 		groupID, botID, callID)
@@ -380,22 +380,19 @@ func (s *Store) CreateTool(ctx context.Context, in ToolInput, nowMs int64) (int6
 	}
 	desc := capText(trimText(in.Description), 500)
 	var toolID int64
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		// Insert without secrets first to obtain the AUTOINCREMENT id.
-		res, err := conn.ExecContext(ctx, `
+		var id int64
+		err := conn.QueryRowContext(ctx, `
 			INSERT INTO tools (name, description, input_schema, timeout_ms, enabled, kind,
 			                   webhook_url, webhook_headers_enc, webhook_secret_enc, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?) RETURNING id`,
 			in.Name, desc, string(in.InputSchema), in.TimeoutMs,
-			boolInt(in.Enabled), string(in.Kind), in.WebhookURL, nowMs, nowMs)
+			boolInt(in.Enabled), string(in.Kind), in.WebhookURL, nowMs, nowMs).Scan(&id)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if isUniqueConstraintErr(err) {
 				return wrapErr(ErrValidation, "a tool named '"+in.Name+"' already exists")
 			}
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
 			return err
 		}
 		toolID = id
@@ -440,7 +437,7 @@ func (s *Store) UpdateTool(ctx context.Context, id int64, in ToolInput, nowMs in
 		return err
 	}
 	desc := capText(trimText(in.Description), 500)
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		// Fetch existing encrypted values so we can selectively preserve them.
 		var existingHeadersEnc, existingSecretEnc string
 		qErr := conn.QueryRowContext(ctx,
@@ -487,7 +484,7 @@ func (s *Store) UpdateTool(ctx context.Context, id int64, in ToolInput, nowMs in
 			boolInt(in.Enabled), string(in.Kind), in.WebhookURL,
 			headersEnc, secretEnc, nowMs, id)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if isUniqueConstraintErr(err) {
 				return wrapErr(ErrValidation, "a tool named '"+in.Name+"' already exists")
 			}
 			return err
@@ -498,7 +495,7 @@ func (s *Store) UpdateTool(ctx context.Context, id int64, in ToolInput, nowMs in
 
 // EnableTool toggles a tool's enabled state without altering any other field.
 func (s *Store) EnableTool(ctx context.Context, id int64, enabled bool, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx,
 			"UPDATE tools SET enabled = ?, updated_at = ? WHERE id = ?",
 			boolInt(enabled), nowMs, id)
@@ -515,7 +512,7 @@ func (s *Store) EnableTool(ctx context.Context, id int64, enabled bool, nowMs in
 
 // DeleteTool removes a tool and its cascaded member_tools and tool_calls rows.
 func (s *Store) DeleteTool(ctx context.Context, id int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx, "DELETE FROM tools WHERE id = ?", id)
 		if err != nil {
 			return err
@@ -530,19 +527,19 @@ func (s *Store) DeleteTool(ctx context.Context, id int64) error {
 
 // GetTool returns the full admin view of one tool, or ErrNotFound.
 func (s *Store) GetTool(ctx context.Context, id int64) (*Tool, error) {
-	return loadToolByID(ctx, s.ro, id)
+	return loadToolByID(ctx, s.readExec(), id)
 }
 
 // GetToolByName returns a tool by its unique name, or ErrNotFound.
 func (s *Store) GetToolByName(ctx context.Context, name string) (*Tool, error) {
-	return scanToolRow(s.ro.QueryRowContext(ctx, "SELECT "+toolCols+" FROM tools WHERE name = ?", name))
+	return scanToolRow(s.readExec().QueryRowContext(ctx, "SELECT "+toolCols+" FROM tools WHERE name = ?", name))
 }
 
 // ListTools returns all tools ordered by name.
 // The returned Tool structs include WebhookHeadersEnc / WebhookSecretEnc (still
 // encrypted); callers that need plaintext must decrypt via DecryptToolSecret.
 func (s *Store) ListTools(ctx context.Context) ([]Tool, error) {
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		"SELECT "+toolCols+" FROM tools ORDER BY name")
 	if err != nil {
 		return nil, err
@@ -590,7 +587,7 @@ func (s *Store) SetMemberTool(ctx context.Context, groupID int64, botID string, 
 	if maxCallsPerTurn > 20 {
 		maxCallsPerTurn = 20
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		// Verify member exists.
 		var memberExists int
 		if err := conn.QueryRowContext(ctx,
@@ -623,7 +620,7 @@ func (s *Store) SetMemberTool(ctx context.Context, groupID int64, botID string, 
 
 // RemoveMemberTool removes a tool assignment from a bot.
 func (s *Store) RemoveMemberTool(ctx context.Context, groupID int64, botID string, toolID int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx,
 			"DELETE FROM member_tools WHERE group_id = ? AND bot_id = ? AND tool_id = ?",
 			groupID, botID, toolID)
@@ -640,7 +637,7 @@ func (s *Store) RemoveMemberTool(ctx context.Context, groupID int64, botID strin
 
 // ListMemberToolsForBot returns all tool assignments for a specific bot.
 func (s *Store) ListMemberToolsForBot(ctx context.Context, groupID int64, botID string) ([]MemberTool, error) {
-	rows, err := s.ro.QueryContext(ctx, `
+	rows, err := s.readExec().QueryContext(ctx, `
 		SELECT mt.group_id, mt.bot_id, mt.tool_id, t.name, mt.enabled, mt.max_calls_per_turn
 		FROM member_tools mt JOIN tools t ON t.id = mt.tool_id
 		WHERE mt.group_id = ? AND mt.bot_id = ?
@@ -655,7 +652,7 @@ func (s *Store) ListMemberToolsForBot(ctx context.Context, groupID int64, botID 
 
 // ListAllMemberToolsForGroup returns all tool assignments in a group (all bots).
 func (s *Store) ListAllMemberToolsForGroup(ctx context.Context, groupID int64) ([]MemberTool, error) {
-	rows, err := s.ro.QueryContext(ctx, `
+	rows, err := s.readExec().QueryContext(ctx, `
 		SELECT mt.group_id, mt.bot_id, mt.tool_id, t.name, mt.enabled, mt.max_calls_per_turn
 		FROM member_tools mt JOIN tools t ON t.id = mt.tool_id
 		WHERE mt.group_id = ?
@@ -693,7 +690,7 @@ func scanMemberToolRows(rows *sql.Rows) ([]MemberTool, error) {
 // enabled both at the global (tools.enabled) and assignment (member_tools.enabled)
 // level. This is the ONLY shape returned on public endpoints — no URLs or secrets.
 func (s *Store) GetToolsForMember(ctx context.Context, groupID int64, botID string) ([]PublicTool, error) {
-	rows, err := s.ro.QueryContext(ctx, `
+	rows, err := s.readExec().QueryContext(ctx, `
 		SELECT t.name, t.description, t.input_schema, t.timeout_ms
 		FROM member_tools mt JOIN tools t ON t.id = mt.tool_id
 		WHERE mt.group_id = ? AND mt.bot_id = ?
@@ -733,7 +730,7 @@ func (s *Store) GetToolsForMember(ctx context.Context, groupID int64, botID stri
 func (s *Store) CheckMemberToolEnabled(ctx context.Context, groupID int64, botID string, toolID int64) (bool, int64, error) {
 	var assignEnabled, toolEnabled int
 	var maxCalls int64
-	err := s.ro.QueryRowContext(ctx, `
+	err := s.readExec().QueryRowContext(ctx, `
 		SELECT mt.enabled, t.enabled, mt.max_calls_per_turn
 		FROM member_tools mt JOIN tools t ON t.id = mt.tool_id
 		WHERE mt.group_id = ? AND mt.bot_id = ? AND mt.tool_id = ?`,
@@ -759,12 +756,12 @@ func (s *Store) CountToolCallsForTurn(ctx context.Context, groupID int64, botID 
 	var n int64
 	var err error
 	if toolID > 0 {
-		err = s.ro.QueryRowContext(ctx, `
+		err = s.readExec().QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM tool_calls
 			WHERE group_id = ? AND bot_id = ? AND tool_id = ? AND turn_seq = ? AND status != 'cancelled'`,
 			groupID, botID, toolID, turnSeq).Scan(&n)
 	} else {
-		err = s.ro.QueryRowContext(ctx, `
+		err = s.readExec().QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM tool_calls
 			WHERE group_id = ? AND bot_id = ? AND turn_seq = ? AND status != 'cancelled'`,
 			groupID, botID, turnSeq).Scan(&n)
@@ -792,21 +789,15 @@ func (s *Store) InsertToolCallPending(ctx context.Context, in ToolCallInsert) (*
 	}
 	var result *ToolCall
 	var created bool
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
+		var id int64
+		err := conn.QueryRowContext(ctx, `
 			INSERT INTO tool_calls
 			  (group_id, bot_id, tool_id, call_id, turn_seq, turn_epoch, status, arguments, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-			ON CONFLICT (group_id, bot_id, call_id) DO NOTHING`,
-			in.GroupID, in.BotID, in.ToolID, in.CallID, in.TurnSeq, in.TurnEpoch, args, in.CreatedAt)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
+			ON CONFLICT (group_id, bot_id, call_id) DO NOTHING RETURNING id`,
+			in.GroupID, in.BotID, in.ToolID, in.CallID, in.TurnSeq, in.TurnEpoch, args, in.CreatedAt).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
 			// Duplicate: return the existing record for idempotency inspection.
 			created = false
 			tc, err := loadToolCallByCallIDConn(ctx, conn, in.GroupID, in.BotID, in.CallID)
@@ -816,12 +807,11 @@ func (s *Store) InsertToolCallPending(ctx context.Context, in ToolCallInsert) (*
 			result = tc
 			return nil
 		}
-		// Fresh insert: load the full row (with tool name via JOIN).
-		created = true
-		id, err := res.LastInsertId()
 		if err != nil {
 			return err
 		}
+		// Fresh insert: load the full row (with tool name via JOIN).
+		created = true
 		tc, err := loadToolCallByIDConn(ctx, conn, id)
 		if err != nil {
 			return err
@@ -843,7 +833,7 @@ func (s *Store) ReserveBotToolCall(ctx context.Context, token string, expectedTu
 	}
 	var member *Member
 	var out *ToolCallReserveResult
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		m, err := loadMemberByToken(ctx, conn, token, s.key())
 		if err != nil {
 			return err
@@ -926,16 +916,12 @@ func (s *Store) ReserveBotToolCall(ctx context.Context, token string, expectedTu
 			return &ToolTurnLimitError{Limit: maxCalls}
 		}
 
-		res, err := conn.ExecContext(ctx, `
+		var id int64
+		if err := conn.QueryRowContext(ctx, `
 			INSERT INTO tool_calls
 			  (group_id, bot_id, tool_id, call_id, turn_seq, turn_epoch, status, arguments, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-			m.GroupID, m.BotID, tool.ID, callID, g.TurnSeq, g.TurnEpoch, args, nowMs)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING id`,
+			m.GroupID, m.BotID, tool.ID, callID, g.TurnSeq, g.TurnEpoch, args, nowMs).Scan(&id); err != nil {
 			return err
 		}
 		tc, err := loadToolCallByIDConn(ctx, conn, id)
@@ -969,7 +955,7 @@ func (s *Store) MarkToolCallExecutionStartedForTurn(ctx context.Context, id, gro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if errors.Is(err, ErrNotFound) {
 			return ErrNotFound
@@ -1017,7 +1003,7 @@ func (s *Store) MarkToolCallExecutionStartedForTurn(ctx context.Context, id, gro
 // present; actual database errors roll back and are propagated directly.
 func (s *Store) CompleteToolCallForTurn(ctx context.Context, id, groupID int64, botID string, expectedTurnSeq, expectedTurnEpoch int64, status ToolCallStatus, result, errorMsg string, durationMs, nowMs int64) error {
 	var postErr error
-	txErr := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	txErr := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		groupMissing := errors.Is(err, ErrNotFound)
 		if err != nil && !groupMissing {
@@ -1081,7 +1067,7 @@ func (s *Store) CompleteToolCallForTurn(ctx context.Context, id, groupID int64, 
 //
 // result must already be sanitised by the caller (Phase 3).
 func (s *Store) CompleteToolCall(ctx context.Context, id int64, status ToolCallStatus, result, errorMsg string, durationMs, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx, `
 			UPDATE tool_calls
 			SET status = ?, result = ?, error_msg = ?, duration_ms = ?, completed_at = ?
@@ -1101,7 +1087,7 @@ func (s *Store) CompleteToolCall(ctx context.Context, id int64, status ToolCallS
 	})
 }
 
-func cancelToolCallsReturningIDs(ctx context.Context, conn *sql.Conn, query string, args ...any) ([]int64, error) {
+func cancelToolCallsReturningIDs(ctx context.Context, conn sqlExecutor, query string, args ...any) ([]int64, error) {
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1124,7 +1110,7 @@ func cancelToolCallsReturningIDs(ctx context.Context, conn *sql.Conn, query stri
 	return ids, nil
 }
 
-func cancelPendingToolCallsTx(ctx context.Context, conn *sql.Conn, groupID int64, nowMs int64) error {
+func cancelPendingToolCallsTx(ctx context.Context, conn sqlExecutor, groupID int64, nowMs int64) error {
 	_, err := cancelToolCallsReturningIDs(ctx, conn, `
 		UPDATE tool_calls
 		SET status = 'cancelled', error_msg = 'turn was interrupted', completed_at = ?
@@ -1134,7 +1120,7 @@ func cancelPendingToolCallsTx(ctx context.Context, conn *sql.Conn, groupID int64
 	return err
 }
 
-func cancelPendingToolCallsForTurnTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnSeq, turnEpoch, nowMs int64) error {
+func cancelPendingToolCallsForTurnTx(ctx context.Context, conn sqlExecutor, groupID int64, botID string, turnSeq, turnEpoch, nowMs int64) error {
 	_, err := cancelToolCallsReturningIDs(ctx, conn, `
 		UPDATE tool_calls
 		SET status = 'cancelled', error_msg = 'turn was interrupted', completed_at = ?
@@ -1144,7 +1130,7 @@ func cancelPendingToolCallsForTurnTx(ctx context.Context, conn *sql.Conn, groupI
 	return err
 }
 
-func cancelPendingToolCallsForBotTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, nowMs int64) error {
+func cancelPendingToolCallsForBotTx(ctx context.Context, conn sqlExecutor, groupID int64, botID string, nowMs int64) error {
 	_, err := cancelToolCallsReturningIDs(ctx, conn, `
 		UPDATE tool_calls
 		SET status = 'cancelled', error_msg = 'turn was interrupted', completed_at = ?
@@ -1158,7 +1144,7 @@ func cancelPendingToolCallsForBotTx(ctx context.Context, conn *sql.Conn, groupID
 // "cancelled".  Called on Kill Switch, pause, and stop to ensure running
 // tool executions don't commit stale results.
 func (s *Store) CancelPendingToolCalls(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		return cancelPendingToolCallsTx(ctx, conn, groupID, nowMs)
 	})
 }
@@ -1167,7 +1153,7 @@ func (s *Store) CancelPendingToolCalls(ctx context.Context, groupID int64, nowMs
 // "cancelled". Called on server startup to clean up orphan calls left behind
 // by a previous crash or abrupt shutdown.
 func (s *Store) CancelAllPendingToolCalls(ctx context.Context, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		_, err := cancelToolCallsReturningIDs(ctx, conn, `
 			UPDATE tool_calls
 			SET status = 'cancelled', error_msg = 'cancelled on startup', completed_at = ?
@@ -1180,7 +1166,7 @@ func (s *Store) CancelAllPendingToolCalls(ctx context.Context, nowMs int64) erro
 
 // GetToolCallByCallID fetches a call by its client-supplied idempotency key.
 func (s *Store) GetToolCallByCallID(ctx context.Context, groupID int64, botID, callID string) (*ToolCall, error) {
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		toolCallJoin+" WHERE tc.group_id = ? AND tc.bot_id = ? AND tc.call_id = ?",
 		groupID, botID, callID)
 	if err != nil {
@@ -1206,7 +1192,7 @@ func (s *Store) ListToolCallsAudit(ctx context.Context, groupID int64, limit int
 	} else if limit > 200 {
 		limit = 200
 	}
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		toolCallJoin+" WHERE tc.group_id = ? ORDER BY tc.id DESC LIMIT ?",
 		groupID, limit)
 	if err != nil {
@@ -1226,7 +1212,7 @@ func (s *Store) SweepToolCalls(ctx context.Context, nowMs int64) error {
 		return nil
 	}
 	cutoff := nowMs - ret
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		_, err := conn.ExecContext(ctx, `
 			DELETE FROM tool_calls
 			WHERE status != 'pending' AND completed_at > 0 AND completed_at < ?`,
@@ -1244,12 +1230,12 @@ func (s *Store) DecryptToolSecret(enc string, toolID int64) (string, error) {
 // in a running group whose turn it currently is (matching expectedTurnSeq).
 // It returns (groupID, botID, nil) if valid, or a descriptive error.
 func (s *Store) ValidateBotTurnForTool(ctx context.Context, token string, expectedTurnSeq int64, nowMs int64) (int64, string, error) {
-	m, err := loadMemberByToken(ctx, s.ro, token, s.key())
+	m, err := loadMemberByToken(ctx, s.readExec(), token, s.key())
 	if err != nil || m == nil {
 		return 0, "", ErrNotFound
 	}
 	s.touchPresence(*m, nowMs)
-	g, err := loadGroup(ctx, s.ro, m.GroupID)
+	g, err := loadGroup(ctx, s.readExec(), m.GroupID)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1268,7 +1254,7 @@ func (s *Store) ValidateBotTurnForTool(ctx context.Context, token string, expect
 // IsGroupRunning checks if a group currently has status == 'running'.
 func (s *Store) IsGroupRunning(ctx context.Context, groupID int64) (bool, error) {
 	var status string
-	err := s.ro.QueryRowContext(ctx, "SELECT status FROM groups WHERE id = ?", groupID).Scan(&status)
+	err := s.readExec().QueryRowContext(ctx, "SELECT status FROM groups WHERE id = ?", groupID).Scan(&status)
 	if err == sql.ErrNoRows {
 		return false, ErrNotFound
 	}

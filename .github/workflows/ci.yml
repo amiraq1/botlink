@@ -12,6 +12,20 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: botlink
+          POSTGRES_PASSWORD: ci_pg_test_password
+          POSTGRES_DB: botlink
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U botlink -d botlink"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       # All actions are pinned to exact 40-char commit SHAs (HEAD as resolved
       # via `git ls-remote https://github.com/<owner>/<repo> HEAD` on 2026-11-21).
@@ -31,6 +45,8 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Go checks
+        env:
+          TEST_POSTGRES_DSN: postgres://botlink:ci_pg_test_password@localhost:5432/botlink?sslmode=disable
         run: |
           test -z "$(gofmt -l cmd internal sdk)"
           go vet ./...

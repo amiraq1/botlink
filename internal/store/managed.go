@@ -322,20 +322,16 @@ func (s *Store) CreateConnection(ctx context.Context, in LLMConnectionInput, now
 		return nil, wrapErr(ErrValidation, "model hint is not a valid model name")
 	}
 	var id int64
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
+		err := conn.QueryRowContext(ctx, `
 			INSERT INTO llm_connections
 			  (provider, label, api_key_enc, api_key_last4, model_hint, created_at, updated_at)
-			VALUES (?, ?, '', ?, ?, ?, ?)`,
-			provider, label, keyLast4(key), hint, nowMs, nowMs)
+			VALUES (?, ?, '', ?, ?, ?, ?) RETURNING id`,
+			provider, label, keyLast4(key), hint, nowMs, nowMs).Scan(&id)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if isUniqueConstraintErr(err) {
 				return wrapErr(ErrValidation, "a "+provider+" connection already exists")
 			}
-			return err
-		}
-		id, err = res.LastInsertId()
-		if err != nil {
 			return err
 		}
 		enc, err := EncryptToken(s.key(), key, ConnectionAAD(id))
@@ -351,7 +347,7 @@ func (s *Store) CreateConnection(ctx context.Context, in LLMConnectionInput, now
 	if err != nil {
 		return nil, err
 	}
-	c, _, err := loadConnection(ctx, s.ro, id)
+	c, _, err := loadConnection(ctx, s.readExec(), id)
 	return c, err
 }
 
@@ -373,7 +369,7 @@ func (s *Store) UpdateConnection(ctx context.Context, id int64, in LLMConnection
 	if key != "" && !validAPIKey(key) {
 		return wrapErr(ErrValidation, "API key must be 16-300 printable characters without spaces")
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		current, enc, err := loadConnection(ctx, conn, id)
 		if err != nil {
 			return err
@@ -399,7 +395,7 @@ func (s *Store) UpdateConnection(ctx context.Context, id int64, in LLMConnection
 
 // DeleteConnection removes a connection that no managed agent references.
 func (s *Store) DeleteConnection(ctx context.Context, id int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		var users int
 		if err := conn.QueryRowContext(ctx,
 			"SELECT COUNT(*) FROM managed_agents WHERE connection_id = ?", id).Scan(&users); err != nil {
@@ -435,7 +431,7 @@ func (s *Store) SetConnectionCheck(ctx context.Context, id int64, status, errMsg
 	if status == "error" {
 		msg = capText(trimText(Sanitize(errMsg)), 300)
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx, `
 			UPDATE llm_connections
 			SET last_checked_at = ?, last_check_status = ?, last_check_error = ?, updated_at = ?
@@ -456,13 +452,13 @@ func (s *Store) SetConnectionCheck(ctx context.Context, id int64, status, errMsg
 
 // GetConnection returns the sanitised connection view.
 func (s *Store) GetConnection(ctx context.Context, id int64) (*LLMConnection, error) {
-	c, _, err := loadConnection(ctx, s.ro, id)
+	c, _, err := loadConnection(ctx, s.readExec(), id)
 	return c, err
 }
 
 // ListConnections returns every connection, newest first, without key material.
 func (s *Store) ListConnections(ctx context.Context) ([]LLMConnection, error) {
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		"SELECT "+connectionCols+" FROM llm_connections ORDER BY id DESC")
 	if err != nil {
 		return nil, err
@@ -488,7 +484,7 @@ func (s *Store) ListConnections(ctx context.Context) ([]LLMConnection, error) {
 // DecryptConnectionKey returns the plaintext API key for the provider client.
 // It must never be logged or returned over HTTP.
 func (s *Store) DecryptConnectionKey(ctx context.Context, id int64) (string, error) {
-	_, enc, err := loadConnection(ctx, s.ro, id)
+	_, enc, err := loadConnection(ctx, s.readExec(), id)
 	if err != nil {
 		return "", err
 	}
@@ -518,7 +514,7 @@ func (s *Store) SetModelPrice(ctx context.Context, p ModelPrice, nowMs int64) er
 	if currency != "USD" {
 		return wrapErr(ErrValidation, "only USD prices are supported")
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		var exists int
 		if err := conn.QueryRowContext(ctx,
 			"SELECT COUNT(*) FROM llm_connections WHERE id = ?", p.ConnectionID).Scan(&exists); err != nil {
@@ -559,7 +555,7 @@ const modelPriceCols = `connection_id, model, input_micros_per_1m, output_micros
 // GetModelPrice returns the stored price, or ErrNotFound when the model has no
 // published price on this connection.
 func (s *Store) GetModelPrice(ctx context.Context, connectionID int64, model string) (*ModelPrice, error) {
-	return scanModelPrice(s.ro.QueryRowContext(ctx,
+	return scanModelPrice(s.readExec().QueryRowContext(ctx,
 		"SELECT "+modelPriceCols+" FROM llm_model_prices WHERE connection_id = ? AND model = ?",
 		connectionID, model))
 }
@@ -572,7 +568,7 @@ func loadModelPrice(ctx context.Context, q querier, connectionID int64, model st
 
 // ListModelPrices returns every stored price for a connection, by model name.
 func (s *Store) ListModelPrices(ctx context.Context, connectionID int64) ([]ModelPrice, error) {
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		"SELECT "+modelPriceCols+" FROM llm_model_prices WHERE connection_id = ? ORDER BY model",
 		connectionID)
 	if err != nil {
@@ -598,7 +594,7 @@ func (s *Store) ListModelPrices(ctx context.Context, connectionID int64) ([]Mode
 
 // DeleteModelPrice removes one price row.
 func (s *Store) DeleteModelPrice(ctx context.Context, connectionID int64, model string) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx,
 			"DELETE FROM llm_model_prices WHERE connection_id = ? AND model = ?", connectionID, model)
 		if err != nil {
@@ -731,7 +727,7 @@ func validateManagedAgentInput(in *ManagedAgentInput) error {
 // insertManagedMember creates the bot_members row for a managed agent. It has
 // no token at all: token_hash and token_enc stay empty, so no public room link
 // exists for a member whose replies the server writes.
-func insertManagedMember(ctx context.Context, conn *sql.Conn, m *Member) error {
+func insertManagedMember(ctx context.Context, conn sqlExecutor, m *Member) error {
 	_, err := conn.ExecContext(ctx, `
 		INSERT INTO bot_members
 		  (group_id, bot_id, name, role_title, accent_color, is_mock, token_hash, token_enc, last_seen_at)
@@ -742,7 +738,7 @@ func insertManagedMember(ctx context.Context, conn *sql.Conn, m *Member) error {
 
 // nextBotNumber picks the next free bot_N number, also considering senders
 // already present in the message log so a re-used number cannot collide.
-func nextBotNumber(ctx context.Context, conn *sql.Conn, groupID int64, ms []Member) (int, error) {
+func nextBotNumber(ctx context.Context, conn sqlExecutor, groupID int64, ms []Member) (int, error) {
 	highest := 0
 	for _, m := range ms {
 		if n := botNum(m.BotID); n > highest {
@@ -770,7 +766,7 @@ func (s *Store) CreateManagedAgent(ctx context.Context, groupID int64, member Me
 	}
 	member.IsMock = false
 	var botID string
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -821,18 +817,18 @@ func (s *Store) CreateManagedAgent(ctx context.Context, groupID int64, member Me
 
 // GetManagedAgent returns one agent config with its member's display fields.
 func (s *Store) GetManagedAgent(ctx context.Context, groupID int64, botID string) (*ManagedAgent, error) {
-	return loadManagedAgent(ctx, s.ro, groupID, botID)
+	return loadManagedAgent(ctx, s.readExec(), groupID, botID)
 }
 
 // GetGroup returns one group row from the read pool. Unlike GetGroupDetail it
 // never applies a due mock reply, so read-only admin endpoints can use it.
 func (s *Store) GetGroup(ctx context.Context, id int64) (*Group, error) {
-	return loadGroup(ctx, s.ro, id)
+	return loadGroup(ctx, s.readExec(), id)
 }
 
 // ListManagedAgents returns every agent config in a group.
 func (s *Store) ListManagedAgents(ctx context.Context, groupID int64) ([]ManagedAgent, error) {
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		"SELECT "+managedAgentCols+managedAgentFrom+" WHERE ma.group_id = ? ORDER BY ma.id", groupID)
 	if err != nil {
 		return nil, err
@@ -860,7 +856,7 @@ func (s *Store) UpdateManagedAgent(ctx context.Context, groupID int64, botID str
 	if err := validateManagedAgentInput(&in); err != nil {
 		return nil, err
 	}
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		var agentID int64
 		err := conn.QueryRowContext(ctx,
 			"SELECT id FROM managed_agents WHERE group_id = ? AND bot_id = ?", groupID, botID).Scan(&agentID)
@@ -906,7 +902,7 @@ func (s *Store) UpdateManagedAgent(ctx context.Context, groupID int64, botID str
 // token that is neither mock nor managed could never reply, so keeping it
 // would only leave a permanently silent seat. The group must keep 2 members.
 func (s *Store) DeleteManagedAgent(ctx context.Context, groupID int64, botID string, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		var exists int
 		if err := conn.QueryRowContext(ctx,
 			"SELECT COUNT(*) FROM managed_agents WHERE group_id = ? AND bot_id = ?",
@@ -1010,7 +1006,7 @@ func isRunTerminal(status string) bool {
 // are continuous across clock resets and retries of the same turn, so the
 // admin sees one history line per attempt instead of a reset after every
 // pause/resume.
-func insertAgentRun(ctx context.Context, conn *sql.Conn, groupID int64, botID string,
+func insertAgentRun(ctx context.Context, conn sqlExecutor, groupID int64, botID string,
 	agentID int64, provider, model string, turnSeq, turnEpoch, turnClock int64,
 	retryOf *int64, nowMs int64) (int64, error) {
 	var attempt int64
@@ -1020,17 +1016,15 @@ func insertAgentRun(ctx context.Context, conn *sql.Conn, groupID int64, botID st
 		groupID, botID, turnEpoch).Scan(&attempt); err != nil {
 		return 0, err
 	}
-	res, err := conn.ExecContext(ctx, `
+	var id int64
+	err := conn.QueryRowContext(ctx, `
 		INSERT INTO agent_runs
 		  (group_id, bot_id, agent_id, turn_seq, turn_epoch, turn_started_at, attempt, retry_of,
 		   status, provider, model, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?) RETURNING id`,
 		groupID, botID, agentID, turnSeq, turnEpoch, turnClock, attempt, retryOf,
-		provider, model, nowMs)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+		provider, model, nowMs).Scan(&id)
+	return id, err
 }
 
 // EnsureAgentRun is the ONLY automatic path that creates a run. It never
@@ -1039,7 +1033,7 @@ func insertAgentRun(ctx context.Context, conn *sql.Conn, groupID int64, botID st
 func (s *Store) EnsureAgentRun(ctx context.Context, groupID int64, botID string, nowMs int64) (*AgentRun, bool, error) {
 	var out *AgentRun
 	created := false
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1109,7 +1103,7 @@ func (s *Store) EnsureAgentRun(ctx context.Context, groupID int64, botID string,
 // another speaker is marked discarded instead of being executed.
 func (s *Store) StartAgentRun(ctx context.Context, runID int64, in AgentRunStart, nowMs int64) (bool, error) {
 	started := false
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		r, err := loadAgentRun(ctx, conn, runID)
 		if err != nil {
 			return err
@@ -1182,7 +1176,7 @@ func (s *Store) StartAgentRun(ctx context.Context, runID int64, in AgentRunStart
 
 // markRunTerminal is the guarded transition used by the store itself. Callers
 // must already have decided the transition is valid.
-func markRunTerminal(ctx context.Context, conn *sql.Conn, runID int64, status, code, msg string, nowMs int64) error {
+func markRunTerminal(ctx context.Context, conn sqlExecutor, runID int64, status, code, msg string, nowMs int64) error {
 	msg = capText(trimText(Sanitize(msg)), 300)
 	_, err := conn.ExecContext(ctx, `
 		UPDATE agent_runs
@@ -1197,7 +1191,7 @@ func markRunTerminal(ctx context.Context, conn *sql.Conn, runID int64, status, c
 // agent into cooldown during an active auto_round_robin turn, the turn rotates
 // immediately so healthy peers do not wait for the full turn timeout.
 func (s *Store) FailAgentRun(ctx context.Context, runID int64, code, msg string, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		r, err := loadAgentRun(ctx, conn, runID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
@@ -1244,7 +1238,7 @@ func (s *Store) FailAgentRun(ctx context.Context, runID int64, code, msg string,
 
 // CancelAgentRun cancels one open run (admin action on a single turn).
 func (s *Store) CancelAgentRun(ctx context.Context, runID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		return markRunTerminal(ctx, conn, runID, AgentRunCancelled, "cancelled", "cancelled by admin", nowMs)
 	})
 }
@@ -1255,7 +1249,7 @@ func (s *Store) CancelAgentRun(ctx context.Context, runID int64, nowMs int64) er
 // accepted after the turn state moved. A cancelled run stays claimed for its
 // turn epoch: it is never retried automatically.
 func (s *Store) CancelAgentRuns(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		return cancelAgentRunsTx(ctx, conn, groupID, "cancelled",
 			"cancelled because the group was paused or stopped", nowMs)
 	})
@@ -1263,7 +1257,7 @@ func (s *Store) CancelAgentRuns(ctx context.Context, groupID int64, nowMs int64)
 
 // cancelAgentRunsTx is the transaction-scoped cancel used by turn mutations.
 // It only touches open rows, so a completed reply is never overwritten.
-func cancelAgentRunsTx(ctx context.Context, conn *sql.Conn, groupID int64, code, msg string, nowMs int64) error {
+func cancelAgentRunsTx(ctx context.Context, conn sqlExecutor, groupID int64, code, msg string, nowMs int64) error {
 	msg = capText(trimText(Sanitize(msg)), 300)
 	_, err := conn.ExecContext(ctx, `
 		UPDATE agent_runs
@@ -1288,7 +1282,7 @@ type AgentAssignment struct {
 // RunnableManagedAssignments lists current managed assignments using the read
 // pool. Disabled agents and groups that are not running are never returned.
 func (s *Store) RunnableManagedAssignments(ctx context.Context) ([]AgentAssignment, error) {
-	rows, err := s.ro.QueryContext(ctx, `
+	rows, err := s.readExec().QueryContext(ctx, `
 		SELECT g.id, g.turn_mode, g.current_turn_bot_id, g.turn_queue, g.turn_seq, g.turn_epoch, g.turn_started_at, ma.bot_id
 		FROM groups g
 		JOIN managed_agents ma ON ma.group_id = g.id AND ma.enabled = 1
@@ -1358,15 +1352,15 @@ type AgentRunPrompt struct {
 // when the model has no stored price; that is reported as an unknown cost, not
 // as an error.
 func (s *Store) LoadAgentRunPrompt(ctx context.Context, runID, maxMessages int64) (*AgentRunPrompt, error) {
-	run, err := loadAgentRun(ctx, s.ro, runID)
+	run, err := loadAgentRun(ctx, s.readExec(), runID)
 	if err != nil {
 		return nil, err
 	}
-	g, err := loadGroup(ctx, s.ro, run.GroupID)
+	g, err := loadGroup(ctx, s.readExec(), run.GroupID)
 	if err != nil {
 		return nil, err
 	}
-	agent, err := loadManagedAgent(ctx, s.ro, run.GroupID, run.BotID)
+	agent, err := loadManagedAgent(ctx, s.readExec(), run.GroupID, run.BotID)
 	if err != nil {
 		return nil, err
 	}
@@ -1379,29 +1373,29 @@ func (s *Store) LoadAgentRunPrompt(ctx context.Context, runID, maxMessages int64
 	if maxMessages > 100 {
 		maxMessages = 100
 	}
-	msgs, err := loadVisibleMessagesPageForBot(ctx, s.ro, g, run.BotID, maxMessages)
+	msgs, err := loadVisibleMessagesPageForBot(ctx, s.readExec(), g, run.BotID, maxMessages)
 	if err != nil {
 		return nil, err
 	}
 	out := &AgentRunPrompt{Run: *run, Group: *g, Agent: *agent, Messages: msgs}
 	var memberRolePrompt string
-	if err := s.ro.QueryRowContext(ctx,
+	if err := s.readExec().QueryRowContext(ctx,
 		"SELECT role_prompt FROM bot_members WHERE group_id = ? AND bot_id = ?",
 		run.GroupID, run.BotID).Scan(&memberRolePrompt); err == nil {
 		out.MemberRolePrompt = memberRolePrompt
 	}
-	if rawSkills, err := loadGroupSkills(ctx, s.ro, run.GroupID); err == nil && len(rawSkills) > 0 {
+	if rawSkills, err := loadGroupSkills(ctx, s.readExec(), run.GroupID); err == nil && len(rawSkills) > 0 {
 		out.Skills = make([]RoomSkill, len(rawSkills))
 		for i, sk := range rawSkills {
 			out.Skills[i] = RoomSkill{Name: sk.Name, Content: sk.Content}
 		}
 	}
-	if rawSummaries, err := loadGroupSummaries(ctx, s.ro, run.GroupID); err == nil && len(rawSummaries) > 0 {
+	if rawSummaries, err := loadGroupSummaries(ctx, s.readExec(), run.GroupID); err == nil && len(rawSummaries) > 0 {
 		out.Summaries = rawSummaries
 	}
 	// Price the model frozen on the run row: an admin may have changed the
 	// agent's model after this attempt was created.
-	if price, err := loadModelPrice(ctx, s.ro, agent.ConnectionID, run.Model); err == nil {
+	if price, err := loadModelPrice(ctx, s.readExec(), agent.ConnectionID, run.Model); err == nil {
 		out.Price = price
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
@@ -1441,7 +1435,7 @@ func budgetBlockedWithoutRun(ctx context.Context, q querier, agentID, runID int6
 // group-change hook can turn it into a fresh automatic run.
 func (s *Store) InterruptStaleAgentRuns(ctx context.Context, nowMs int64) (int64, error) {
 	var n int64
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		res, err := conn.ExecContext(ctx, `
 			UPDATE agent_runs
 			SET status = 'interrupted', error_code = 'interrupted', error_msg = ?, finished_at = ?
@@ -1461,7 +1455,7 @@ func (s *Store) InterruptStaleAgentRuns(ctx context.Context, nowMs int64) (int64
 // window, and refuses when the turn moved on or the budget is exhausted.
 func (s *Store) RetryAgentRun(ctx context.Context, runID int64, nowMs int64) (*AgentRun, error) {
 	var out *AgentRun
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		prev, err := loadAgentRun(ctx, conn, runID)
 		if err != nil {
 			return err
@@ -1537,7 +1531,7 @@ func (s *Store) RetryAgentRun(ctx context.Context, runID int64, nowMs int64) (*A
 // exactly like SubmitBotReply.
 func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurnSeq int64, rawContent string, usage AgentUsage, nowMs int64) (bool, error) {
 	accepted := false
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		r, err := loadAgentRun(ctx, conn, runID)
 		if err != nil {
 			return err
@@ -1714,7 +1708,7 @@ func loadMemberRow(ctx context.Context, q querier, groupID int64, botID string) 
 
 // GetAgentRun returns one run by ID.
 func (s *Store) GetAgentRun(ctx context.Context, id int64) (*AgentRun, error) {
-	return loadAgentRun(ctx, s.ro, id)
+	return loadAgentRun(ctx, s.readExec(), id)
 }
 
 // ListAgentRuns returns the most recent runs of a group, newest first.
@@ -1724,7 +1718,7 @@ func (s *Store) ListAgentRuns(ctx context.Context, groupID int64, limit int64) (
 	} else if limit > 200 {
 		limit = 200
 	}
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		"SELECT "+agentRunCols+" FROM agent_runs WHERE group_id = ? ORDER BY id DESC LIMIT ?",
 		groupID, limit)
 	if err != nil {
@@ -1803,7 +1797,7 @@ func usageFor(ctx context.Context, q querier, agentID, runLimit int64, budget *i
 func (s *Store) GetManagedAgentUsage(ctx context.Context, agentID, nowMs int64) (*ManagedAgentUsage, error) {
 	var limit int64
 	var budget sql.NullInt64
-	err := s.ro.QueryRowContext(ctx,
+	err := s.readExec().QueryRowContext(ctx,
 		"SELECT daily_run_limit, daily_budget_micros FROM managed_agents WHERE id = ?", agentID).
 		Scan(&limit, &budget)
 	if err == sql.ErrNoRows {
@@ -1817,5 +1811,5 @@ func (s *Store) GetManagedAgentUsage(ctx context.Context, agentID, nowMs int64) 
 		v := budget.Int64
 		b = &v
 	}
-	return usageFor(ctx, s.ro, agentID, limit, b, nowMs)
+	return usageFor(ctx, s.readExec(), agentID, limit, b, nowMs)
 }

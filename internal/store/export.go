@@ -59,7 +59,7 @@ func (s *Store) collectGroupSecrets(ctx context.Context, groupID int64, extraSec
 	secrets := make([]string, 0, len(extraSecrets)+8)
 	secrets = append(secrets, extraSecrets...)
 
-	ms, err := loadMembers(ctx, s.ro, groupID, s.key())
+	ms, err := loadMembers(ctx, s.readExec(), groupID, s.key())
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (s *Store) collectGroupSecrets(ctx context.Context, groupID int64, extraSec
 		}
 	}
 
-	rows, err := s.ro.QueryContext(ctx, `
+	rows, err := s.readExec().QueryContext(ctx, `
 		SELECT DISTINCT lc.id, lc.api_key_enc
 		FROM managed_agents ma
 		JOIN llm_connections lc ON lc.id = ma.connection_id
@@ -122,7 +122,7 @@ func classifySystemEventType(content string) string {
 // messages, skips/cooldowns, round summaries, tool calls, usage records, and
 // group status transitions with all tokens and secrets explicitly redacted.
 func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSecrets ...string) ([]byte, error) {
-	g, err := loadGroup(ctx, s.ro, groupID)
+	g, err := loadGroup(ctx, s.readExec(), groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 	})
 
 	// 1. Messages (including skips/cooldown system messages and status events).
-	msgRows, err := s.ro.QueryContext(ctx, `
+	msgRows, err := s.readExec().QueryContext(ctx, `
 		SELECT id, turn_seq, sender_bot_id, sender_name, role, content, created_at
 		FROM messages WHERE group_id = ? ORDER BY created_at ASC, id ASC`, groupID)
 	if err != nil {
@@ -196,7 +196,7 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 	}
 
 	// 2. Approved round summaries.
-	sumRows, err := s.ro.QueryContext(ctx, `
+	sumRows, err := s.readExec().QueryContext(ctx, `
 		SELECT id, summary_seq, turn_seq, content, created_at
 		FROM group_summaries WHERE group_id = ? ORDER BY created_at ASC, summary_seq ASC`, groupID)
 	if err != nil {
@@ -233,7 +233,7 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 	}
 
 	// 3. Tool calls (audit metadata + sanitized payload/result/error).
-	toolRows, err := s.ro.QueryContext(ctx, `
+	toolRows, err := s.readExec().QueryContext(ctx, `
 		SELECT tc.id, tc.bot_id, tc.turn_seq, tc.call_id, COALESCE(t.name, ''), tc.status,
 		       tc.arguments, tc.result, tc.error_msg, tc.created_at
 		FROM tool_calls tc
@@ -279,7 +279,7 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 	}
 
 	// 4. Recorded token/cost usage records.
-	usageRows, err := s.ro.QueryContext(ctx, `
+	usageRows, err := s.readExec().QueryContext(ctx, `
 		SELECT id, bot_id, turn_seq, prompt_tokens, completion_tokens, total_tokens,
 		       cost_micros, est_cost_micros, currency, created_at
 		FROM room_usage_records WHERE group_id = ? ORDER BY created_at ASC, id ASC`, groupID)

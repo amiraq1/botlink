@@ -189,7 +189,7 @@ func nextAutoSpeaker(ms []Member, after *string, nowMs int64) *string {
 	return &id
 }
 
-func recordMemberSuccessTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnStartedAt, nowMs int64) error {
+func recordMemberSuccessTx(ctx context.Context, conn sqlExecutor, groupID int64, botID string, turnStartedAt, nowMs int64) error {
 	var name, samplesRaw string
 	var avgMs, count, cooldownUntil int64
 	err := conn.QueryRowContext(ctx,
@@ -237,7 +237,7 @@ func recordMemberSuccessTx(ctx context.Context, conn *sql.Conn, groupID int64, b
 	return nil
 }
 
-func recordMemberFailureTx(ctx context.Context, conn *sql.Conn, threshold, durationMs, groupID int64, botID, reason string, nowMs int64) (bool, error) {
+func recordMemberFailureTx(ctx context.Context, conn sqlExecutor, threshold, durationMs, groupID int64, botID, reason string, nowMs int64) (bool, error) {
 	if threshold <= 0 {
 		threshold = DefaultCooldownThreshold
 	}
@@ -479,7 +479,7 @@ func clampCompletedTurn(turnSeq, maxTurns int64) int64 {
 
 // advanceGroupAfterBotReplyTx updates turn/round state and cancels superseded
 // pending tool calls after botID submits a reply (real, managed, or mock).
-func advanceGroupAfterBotReplyTx(ctx context.Context, conn *sql.Conn, g *Group, ms []Member, botID, content string, nowMs int64) error {
+func advanceGroupAfterBotReplyTx(ctx context.Context, conn sqlExecutor, g *Group, ms []Member, botID, content string, nowMs int64) error {
 	prevStatus := g.Status
 	g.SkipStreak = 0
 	if g.TurnMode == "parallel" {
@@ -657,7 +657,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		tokens[i] = t
 	}
 	var groupID int64
-	err := s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		name := capText(trimText(Sanitize(in.Name)), 80)
 		if name == "" {
 			name = DefaultGroupName
@@ -703,16 +703,13 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		if current != nil {
 			epoch = 1
 		}
-		res, err := conn.ExecContext(ctx,
+		var id int64
+		err = conn.QueryRowContext(ctx,
 			`INSERT INTO groups (name, description, topic, status, turn_mode, max_turns, turn_seq, turn_epoch,
 			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 			name, desc, capText(trimText(Sanitize(in.Topic)), 500), status, in.TurnMode, maxTurns,
-			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
+			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -733,7 +730,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 }
 
 func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, error) {
-	rows, err := s.ro.QueryContext(ctx,
+	rows, err := s.readExec().QueryContext(ctx,
 		`SELECT g.id, g.name, g.description, g.topic, g.status, g.turn_mode,
 		        g.turn_seq, g.max_turns, g.created_at, g.updated_at,
 		        COUNT(m.bot_id) AS member_count,
@@ -799,11 +796,11 @@ func mockDue(g *Group, ms []Member, nowMs int64) bool {
 // beforeID loads older history, afterID returns only newer messages for
 // delta polling; both are capped at 200.
 func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, afterID, limit int64) (*GroupDetail, error) {
-	g, err := loadGroup(ctx, s.ro, id)
+	g, err := loadGroup(ctx, s.readExec(), id)
 	if err != nil {
 		return nil, err
 	}
-	ms, err := loadMembers(ctx, s.ro, id, s.key())
+	ms, err := loadMembers(ctx, s.readExec(), id, s.key())
 	if err != nil {
 		return nil, err
 	}
@@ -812,10 +809,10 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 		if err := s.ProcessDueMock(ctx, id, nowMs); err != nil {
 			return nil, err
 		}
-		if g, err = loadGroup(ctx, s.ro, id); err != nil {
+		if g, err = loadGroup(ctx, s.readExec(), id); err != nil {
 			return nil, err
 		}
-		if ms, err = loadMembers(ctx, s.ro, id, s.key()); err != nil {
+		if ms, err = loadMembers(ctx, s.readExec(), id, s.key()); err != nil {
 			return nil, err
 		}
 	}
@@ -824,19 +821,19 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	msgs, err := loadMessagesPage(ctx, s.ro, id, beforeID, afterID, limit)
+	msgs, err := loadMessagesPage(ctx, s.readExec(), id, beforeID, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
-	skills, err := loadGroupSkills(ctx, s.ro, id)
+	skills, err := loadGroupSkills(ctx, s.readExec(), id)
 	if err != nil {
 		return nil, err
 	}
-	summaries, err := loadGroupSummaries(ctx, s.ro, id)
+	summaries, err := loadGroupSummaries(ctx, s.readExec(), id)
 	if err != nil {
 		return nil, err
 	}
-	groupUsage, _, err := loadGroupUsageSummaries(ctx, s.ro, id)
+	groupUsage, _, err := loadGroupUsageSummaries(ctx, s.readExec(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +856,7 @@ func (s *Store) GetGroupDetail(ctx context.Context, id int64, nowMs int64) (*Gro
 
 func (s *Store) SendLeaderMessage(ctx context.Context, groupID int64, rawText string, nowMs int64) error {
 	text := Sanitize(rawText)
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -977,7 +974,7 @@ func (s *Store) SendLeaderMessage(ctx context.Context, groupID int64, rawText st
 }
 
 func (s *Store) SkipCurrentTurn(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1014,7 +1011,7 @@ func (s *Store) SkipCurrentTurn(ctx context.Context, groupID int64, nowMs int64)
 }
 
 func (s *Store) PauseGroup(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1040,7 +1037,7 @@ func (s *Store) PauseGroup(ctx context.Context, groupID int64, nowMs int64) erro
 }
 
 func (s *Store) ResumeGroup(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1122,7 +1119,7 @@ func (s *Store) ResumeGroup(ctx context.Context, groupID int64, nowMs int64) err
 }
 
 func (s *Store) StopGroup(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1149,7 +1146,7 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 	if mode != "auto_round_robin" && mode != "leader_round" && mode != "review" && mode != "parallel" {
 		return wrapErr(ErrValidation, "unknown turn mode")
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1260,7 +1257,7 @@ func (s *Store) SetMaxTurns(ctx context.Context, groupID int64, maxTurns int64, 
 	if err != nil {
 		return err
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1286,7 +1283,7 @@ func (s *Store) AddMember(ctx context.Context, groupID int64, in MemberInput, no
 	if err != nil {
 		return err
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1333,7 +1330,7 @@ func (s *Store) AddMember(ctx context.Context, groupID int64, in MemberInput, no
 }
 
 func (s *Store) RemoveMember(ctx context.Context, groupID int64, botID string, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		return s.removeMemberTx(ctx, conn, groupID, botID, nowMs)
 	})
 }
@@ -1342,7 +1339,7 @@ func (s *Store) RemoveMember(ctx context.Context, groupID int64, botID string, n
 // inside an existing write transaction. A managed agent config cascades away
 // through managed_agents' ON DELETE CASCADE foreign key, so a config can never
 // outlive its member.
-func (s *Store) removeMemberTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, nowMs int64) error {
+func (s *Store) removeMemberTx(ctx context.Context, conn sqlExecutor, groupID int64, botID string, nowMs int64) error {
 	g, err := loadGroup(ctx, conn, groupID)
 	if err != nil {
 		return err
@@ -1448,7 +1445,7 @@ func (s *Store) RotateToken(ctx context.Context, groupID int64, botID string, no
 	if err != nil {
 		return "", err
 	}
-	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1496,7 +1493,7 @@ func (s *Store) RotateToken(ctx context.Context, groupID int64, botID string, no
 // effect immediately on the member's next turn without restarting the group.
 func (s *Store) SetMemberRolePrompt(ctx context.Context, groupID int64, botID, rawPrompt string, nowMs int64) error {
 	clean := sanitizeRolePrompt(rawPrompt)
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		if _, err := loadGroup(ctx, conn, groupID); err != nil {
 			return err
 		}
@@ -1529,16 +1526,16 @@ func (s *Store) SetMemberRolePrompt(ctx context.Context, groupID int64, botID, r
 // GetRoomState is a read-only poll in the common case. Presence is queued
 // for the background flusher and unknown tokens never touch the writer.
 func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*RoomState, error) {
-	m, err := loadMemberByToken(ctx, s.ro, token, s.key())
+	m, err := loadMemberByToken(ctx, s.readExec(), token, s.key())
 	if err != nil || m == nil {
 		return nil, err // unknown token -> nil state, like Motoko
 	}
 	s.touchPresence(*m, nowMs)
-	g, err := loadGroup(ctx, s.ro, m.GroupID)
+	g, err := loadGroup(ctx, s.readExec(), m.GroupID)
 	if err != nil {
 		return nil, err
 	}
-	ms, err := loadMembersLite(ctx, s.ro, m.GroupID)
+	ms, err := loadMembersLite(ctx, s.readExec(), m.GroupID)
 	if err != nil {
 		return nil, err
 	}
@@ -1546,10 +1543,10 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 		if err := s.ProcessDueMock(ctx, m.GroupID, nowMs); err != nil {
 			return nil, err
 		}
-		if g, err = loadGroup(ctx, s.ro, m.GroupID); err != nil {
+		if g, err = loadGroup(ctx, s.readExec(), m.GroupID); err != nil {
 			return nil, err
 		}
-		if ms, err = loadMembersLite(ctx, s.ro, m.GroupID); err != nil {
+		if ms, err = loadMembersLite(ctx, s.readExec(), m.GroupID); err != nil {
 			return nil, err
 		}
 	}
@@ -1564,7 +1561,7 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 		onlineNames = []string{}
 	}
 	// Last 15 visible to this bot, oldest first.
-	msgs, err := loadVisibleMessagesPageForBot(ctx, s.ro, g, m.BotID, 15)
+	msgs, err := loadVisibleMessagesPageForBot(ctx, s.readExec(), g, m.BotID, 15)
 	if err != nil {
 		return nil, err
 	}
@@ -1573,7 +1570,7 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 	if err != nil {
 		return nil, err
 	}
-	rawSkills, err := loadGroupSkills(ctx, s.ro, m.GroupID)
+	rawSkills, err := loadGroupSkills(ctx, s.readExec(), m.GroupID)
 	if err != nil {
 		return nil, err
 	}
@@ -1584,7 +1581,7 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 			roomSkills[i] = RoomSkill{Name: sk.Name, Content: sk.Content}
 		}
 	}
-	rawSummaries, err := loadGroupSummaries(ctx, s.ro, m.GroupID)
+	rawSummaries, err := loadGroupSummaries(ctx, s.readExec(), m.GroupID)
 	if err != nil {
 		return nil, err
 	}
@@ -1616,7 +1613,7 @@ func (s *Store) SetSharedContext(ctx context.Context, groupID int64, raw string,
 	if err != nil {
 		return err
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		if _, err := loadGroup(ctx, conn, groupID); err != nil {
 			return err
 		}
@@ -1642,7 +1639,7 @@ func (s *Store) UpsertGroupSkill(ctx context.Context, groupID int64, rawName, ra
 		return nil, err
 	}
 	var out *GroupSkill
-	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		if _, err := loadGroup(ctx, conn, groupID); err != nil {
 			return err
 		}
@@ -1663,15 +1660,11 @@ func (s *Store) UpsertGroupSkill(ctx context.Context, groupID int64, rawName, ra
 			if count >= MaxGroupSkills {
 				return wrapErr(ErrValidation, "Group can have at most 10 shared skills")
 			}
-			res, err := conn.ExecContext(ctx,
+			var id int64
+			if err := conn.QueryRowContext(ctx,
 				`INSERT INTO group_skills (group_id, name, content, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?)`,
-				groupID, name, content, nowMs, nowMs)
-			if err != nil {
-				return err
-			}
-			id, err := res.LastInsertId()
-			if err != nil {
+				 VALUES (?, ?, ?, ?, ?) RETURNING id`,
+				groupID, name, content, nowMs, nowMs).Scan(&id); err != nil {
 				return err
 			}
 			out = &GroupSkill{
@@ -1704,7 +1697,7 @@ func (s *Store) UpsertGroupSkill(ctx context.Context, groupID int64, rawName, ra
 
 // DeleteGroupSkill detaches one shared skill by id.
 func (s *Store) DeleteGroupSkill(ctx context.Context, groupID, skillID, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		if _, err := loadGroup(ctx, conn, groupID); err != nil {
 			return err
 		}
@@ -1737,7 +1730,7 @@ func (s *Store) ApproveRoundSummary(ctx context.Context, groupID int64, rawConte
 		return nil, err
 	}
 	var entry *GroupSummaryEntry
-	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		g, err := loadGroup(ctx, conn, groupID)
 		if err != nil {
 			return err
@@ -1756,15 +1749,11 @@ func (s *Store) ApproveRoundSummary(ctx context.Context, groupID int64, rawConte
 			return err
 		}
 		nextSeq := maxSeq + 1
-		res, err := conn.ExecContext(ctx,
+		var id int64
+		if err := conn.QueryRowContext(ctx,
 			`INSERT INTO group_summaries (group_id, summary_seq, turn_seq, content, created_at)
-			 VALUES (?, ?, ?, ?, ?)`,
-			groupID, nextSeq, seqTurn, content, nowMs)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
+			 VALUES (?, ?, ?, ?, ?) RETURNING id`,
+			groupID, nextSeq, seqTurn, content, nowMs).Scan(&id); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(ctx,
@@ -1834,7 +1823,7 @@ func ValidateReplyUsage(in ReplyUsageInput) (*UsageTokens, *UsageCost, error) {
 	return tokens, cost, nil
 }
 
-func recordRoomUsageTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnSeq int64, tokens *UsageTokens, cost *UsageCost, nowMs int64) error {
+func recordRoomUsageTx(ctx context.Context, conn sqlExecutor, groupID int64, botID string, turnSeq int64, tokens *UsageTokens, cost *UsageCost, nowMs int64) error {
 	if tokens == nil && cost == nil {
 		return nil
 	}
@@ -1966,16 +1955,16 @@ func loadGroupUsageSummaries(ctx context.Context, q querier, groupID int64) (*Us
 // GetGroupHealth returns per-member health telemetry and aggregated token/cost
 // usage for a group without exposing any agent tokens or conversation content.
 func (s *Store) GetGroupHealth(ctx context.Context, groupID, nowMs int64) (*GroupHealthReport, error) {
-	g, err := loadGroup(ctx, s.ro, groupID)
+	g, err := loadGroup(ctx, s.readExec(), groupID)
 	if err != nil {
 		return nil, err
 	}
-	ms, err := loadMembersLite(ctx, s.ro, groupID)
+	ms, err := loadMembersLite(ctx, s.readExec(), groupID)
 	if err != nil {
 		return nil, err
 	}
 	s.markPresenceOnline(groupID, ms, nowMs)
-	groupUsage, botUsage, err := loadGroupUsageSummaries(ctx, s.ro, groupID)
+	groupUsage, botUsage, err := loadGroupUsageSummaries(ctx, s.readExec(), groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -2025,7 +2014,7 @@ func (s *Store) CollectPrometheusMetrics(ctx context.Context, nowMs int64) (*Pro
 			"stopped":            0,
 		},
 	}
-	rows, err := s.ro.QueryContext(ctx, "SELECT id, status, turn_seq FROM groups ORDER BY id")
+	rows, err := s.readExec().QueryContext(ctx, "SELECT id, status, turn_seq FROM groups ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -2048,13 +2037,13 @@ func (s *Store) CollectPrometheusMetrics(ctx context.Context, nowMs int64) (*Pro
 		return nil, err
 	}
 
-	_, byGroupBot, err := loadUsageRows(ctx, s.ro, "")
+	_, byGroupBot, err := loadUsageRows(ctx, s.readExec(), "")
 	if err != nil {
 		return nil, err
 	}
 
 	for _, gid := range groupIDs {
-		ms, err := loadMembersLite(ctx, s.ro, gid)
+		ms, err := loadMembersLite(ctx, s.readExec(), gid)
 		if err != nil {
 			return nil, err
 		}
@@ -2108,7 +2097,7 @@ func (s *Store) SubmitBotReplyWithUsage(ctx context.Context, token string, expec
 		return false, nil, nil, err
 	}
 	accepted := false
-	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		m, err := loadMemberByToken(ctx, conn, token, s.key())
 		if err != nil || m == nil {
 			return err

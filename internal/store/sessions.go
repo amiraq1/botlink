@@ -21,7 +21,7 @@ func NewSessionID() (string, error) {
 
 // CreateAdminSession persists a session so logout can revoke it server-side.
 func (s *Store) CreateAdminSession(ctx context.Context, id string, createdAt, expiresAt int64) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.writeExec().ExecContext(ctx,
 		"INSERT INTO admin_sessions (id, created_at, expires_at, last_active_at, revoked_at) VALUES (?, ?, ?, ?, NULL)",
 		id, createdAt, expiresAt, createdAt)
 	return err
@@ -29,14 +29,14 @@ func (s *Store) CreateAdminSession(ctx context.Context, id string, createdAt, ex
 
 // RevokeAdminSession marks one session invalid without deleting the audit row.
 func (s *Store) RevokeAdminSession(ctx context.Context, id string, nowMs int64) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.writeExec().ExecContext(ctx,
 		"UPDATE admin_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", nowMs, id)
 	return err
 }
 
 // RevokeAllAdminSessions invalidates every live session at once.
 func (s *Store) RevokeAllAdminSessions(ctx context.Context, nowMs int64) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.writeExec().ExecContext(ctx,
 		"UPDATE admin_sessions SET revoked_at = ? WHERE revoked_at IS NULL", nowMs)
 	return err
 }
@@ -47,7 +47,7 @@ func (s *Store) IsAdminSessionValid(ctx context.Context, id string, nowMs int64)
 	var revoked any
 	var expiresAt int64
 	var lastActiveAt int64
-	err := s.ro.QueryRowContext(ctx,
+	err := s.readExec().QueryRowContext(ctx,
 		"SELECT expires_at, last_active_at, revoked_at FROM admin_sessions WHERE id = ?", id).
 		Scan(&expiresAt, &lastActiveAt, &revoked)
 	if err != nil {
@@ -63,7 +63,7 @@ func (s *Store) IsAdminSessionValid(ctx context.Context, id string, nowMs int64)
 		go func() {
 			c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			_, _ = s.db.ExecContext(c, "UPDATE admin_sessions SET last_active_at = ? WHERE id = ?", nowMs, id)
+			_, _ = s.writeExec().ExecContext(c, "UPDATE admin_sessions SET last_active_at = ? WHERE id = ?", nowMs, id)
 		}()
 	}
 	return true
@@ -71,7 +71,7 @@ func (s *Store) IsAdminSessionValid(ctx context.Context, id string, nowMs int64)
 
 // DeleteExpiredSessions keeps the session table bounded.
 func (s *Store) DeleteExpiredSessions(ctx context.Context, nowMs int64) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.writeExec().ExecContext(ctx,
 		"DELETE FROM admin_sessions WHERE expires_at <= ? OR (last_active_at > 0 AND ? - last_active_at > ?) OR revoked_at IS NOT NULL",
 		nowMs, nowMs, SessionIdleTimeoutMs)
 	return err
