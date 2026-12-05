@@ -23,7 +23,13 @@ import type { GroupDetail } from "@/lib/api";
 import { formatNumberAr, parseGroupId } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
-import { MessageSquare, MessagesSquare, Users } from "lucide-react";
+import {
+  AlertCircle,
+  MessageSquare,
+  MessagesSquare,
+  RefreshCw,
+  Users,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 function NotFound() {
@@ -42,6 +48,45 @@ function NotFound() {
               العودة إلى المجموعات
             </Link>
           </Button>
+        }
+      />
+    </div>
+  );
+}
+
+function LoadError({
+  retrying,
+  onRetry,
+}: {
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      data-ocid="groupchat.error_state"
+      className="flex flex-1 items-center justify-center px-6"
+    >
+      <EmptyState
+        icon={<AlertCircle />}
+        title="تعذر تحميل المحادثة"
+        description="لم يستجب الخادم. تحقق من الاتصال ثم أعد المحاولة."
+        action={
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              data-ocid="groupchat.retry_button"
+              onClick={onRetry}
+              loading={retrying}
+            >
+              <RefreshCw aria-hidden="true" className="size-4" />
+              إعادة المحاولة
+            </Button>
+            <Button asChild variant="secondary">
+              <Link to="/admin" data-ocid="groupchat.home_link">
+                العودة إلى المجموعات
+              </Link>
+            </Button>
+          </div>
         }
       />
     </div>
@@ -103,7 +148,19 @@ function TabButton({
   );
 }
 
-function Chat({ detail, live }: { detail: GroupDetail; live: boolean }) {
+function Chat({
+  detail,
+  live,
+  syncError,
+  retrying,
+  onRetry,
+}: {
+  detail: GroupDetail;
+  live: boolean;
+  syncError: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [mobileView, setMobileView] = useState<"chat" | "members">("chat");
@@ -164,6 +221,32 @@ function Chat({ detail, live }: { detail: GroupDetail; live: boolean }) {
             )}
           >
             <MessageStream detail={detail} onOpenInfo={openInfo} />
+            {syncError ? (
+              <div
+                role="alert"
+                data-ocid="groupchat.sync_error_state"
+                className="flex flex-wrap items-center justify-between gap-2 border-t border-destructive/25 bg-destructive/10 px-4 py-2 text-xs font-medium text-foreground"
+              >
+                <span className="flex items-center gap-1.5 text-destructive">
+                  <AlertCircle
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0"
+                  />
+                  تعذر تحديث المحادثة. قد لا تظهر أحدث الرسائل.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-ocid="groupchat.sync_retry_button"
+                  onClick={onRetry}
+                  loading={retrying}
+                >
+                  <RefreshCw aria-hidden="true" className="size-3.5" />
+                  إعادة المحاولة
+                </Button>
+              </div>
+            ) : null}
             {controls.error ? (
               <p
                 role="alert"
@@ -232,15 +315,28 @@ function Chat({ detail, live }: { detail: GroupDetail; live: boolean }) {
 export default function GroupChatPage({ id }: { id: string }) {
   const groupId = parseGroupId(id);
   const live = useGroupEvents(groupId);
-  const { data, isLoading } = useGroupDetail(groupId, live);
+  const { data, isLoading, isError, isFetching, refetch } = useGroupDetail(
+    groupId,
+    live,
+  );
 
   let body: ReactNode;
   if (groupId === null || (!isLoading && data === null)) {
     body = <NotFound />;
+  } else if (!data && isError) {
+    body = <LoadError retrying={isFetching} onRetry={() => void refetch()} />;
   } else if (!data) {
     body = <LoadingState />;
   } else {
-    body = <Chat detail={data} live={live} />;
+    body = (
+      <Chat
+        detail={data}
+        live={live}
+        syncError={isError}
+        retrying={isFetching}
+        onRetry={() => void refetch()}
+      />
+    );
   }
 
   return (

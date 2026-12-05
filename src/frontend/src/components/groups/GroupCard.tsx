@@ -56,17 +56,26 @@ export default function GroupCard({
       )}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="truncate font-display text-base font-bold leading-snug text-foreground">
-            <Link
-              to="/admin/g/$id"
-              params={{ id: group.id.toString() }}
-              data-ocid={`${ocid}.open_link`}
-              className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h3 className="min-w-0 truncate font-display text-base font-bold leading-snug text-foreground">
+              <Link
+                to="/admin/g/$id"
+                params={{ id: group.id.toString() }}
+                data-ocid={`${ocid}.open_link`}
+                className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+              >
+                {group.name}
+              </Link>
+            </h3>
+            <span
+              data-ocid={`${ocid}.id_tag`}
+              dir="ltr"
+              className="shrink-0 font-mono text-2xs text-muted-foreground tabular"
             >
-              {group.name}
-            </Link>
-          </h3>
+              #{formatNumberAr(group.id)}
+            </span>
+          </div>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">
             {group.topic || group.description || "بدون موضوع"}
           </p>
