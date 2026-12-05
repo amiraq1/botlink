@@ -315,16 +315,24 @@ function Chat({
 export default function GroupChatPage({ id }: { id: string }) {
   const groupId = parseGroupId(id);
   const live = useGroupEvents(groupId);
-  const { data, isLoading, isError, isFetching, refetch } = useGroupDetail(
-    groupId,
-    live,
-  );
+  const { data, isLoading, isError, refetch } = useGroupDetail(groupId, live);
+  const [manualRetry, setManualRetry] = useState(false);
+
+  const handleRetry = () => {
+    if (manualRetry) return;
+    setManualRetry(true);
+    void refetch().finally(() => setManualRetry(false));
+  };
 
   let body: ReactNode;
-  if (groupId === null || (!isLoading && data === null)) {
+  if (groupId === null) {
     body = <NotFound />;
   } else if (!data && isError) {
-    body = <LoadError retrying={isFetching} onRetry={() => void refetch()} />;
+    // Failed before initial load (network/5xx) — keep retry accessible even when background polling runs.
+    body = <LoadError retrying={manualRetry} onRetry={handleRetry} />;
+  } else if (!data && !isLoading) {
+    // Query succeeded with null: apiGetGroupDetail maps 404 to null (vs undefined on error).
+    body = <NotFound />;
   } else if (!data) {
     body = <LoadingState />;
   } else {
@@ -333,8 +341,8 @@ export default function GroupChatPage({ id }: { id: string }) {
         detail={data}
         live={live}
         syncError={isError}
-        retrying={isFetching}
-        onRetry={() => void refetch()}
+        retrying={manualRetry}
+        onRetry={handleRetry}
       />
     );
   }

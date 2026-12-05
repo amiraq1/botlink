@@ -4,6 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useGroups } from "@/hooks/useAdminQueries";
 import { formatNumberAr } from "@/lib/convert";
 import { AlertCircle, MessagesSquare, Plus, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import GroupCard from "./GroupCard";
 
 const SKELETON_IDS = [
@@ -14,7 +15,14 @@ const SKELETON_IDS = [
 ];
 
 export default function GroupsList() {
-  const { data, isLoading, isError, refetch, isFetching } = useGroups();
+  const { data, isLoading, isError, refetch } = useGroups();
+  const [manualRetry, setManualRetry] = useState(false);
+
+  const handleRetry = () => {
+    if (manualRetry) return;
+    setManualRetry(true);
+    void refetch().finally(() => setManualRetry(false));
+  };
 
   return (
     <section
@@ -81,8 +89,8 @@ export default function GroupsList() {
             <Button
               variant="secondary"
               data-ocid="groups.retry_button"
-              onClick={() => void refetch()}
-              loading={isFetching}
+              onClick={handleRetry}
+              loading={manualRetry}
             >
               <RefreshCw aria-hidden="true" className="size-4" />
               إعادة المحاولة
@@ -107,8 +115,8 @@ export default function GroupsList() {
                 type="button"
                 variant="secondary"
                 data-ocid="groups.empty_refresh_button"
-                onClick={() => void refetch()}
-                loading={isFetching}
+                onClick={handleRetry}
+                loading={manualRetry}
               >
                 <RefreshCw aria-hidden="true" className="size-4" />
                 تحديث القائمة
@@ -138,8 +146,8 @@ export default function GroupsList() {
                 size="sm"
                 variant="secondary"
                 data-ocid="groups.retry_button"
-                onClick={() => void refetch()}
-                loading={isFetching}
+                onClick={handleRetry}
+                loading={manualRetry}
               >
                 <RefreshCw aria-hidden="true" className="size-3.5" />
                 إعادة المحاولة
