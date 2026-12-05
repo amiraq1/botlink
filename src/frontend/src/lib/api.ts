@@ -206,8 +206,11 @@ export async function checkAuth(): Promise<boolean> {
   try {
     const res = await request<{ authenticated: boolean }>("/api/auth/me");
     return res.authenticated;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return false;
+    }
+    throw err;
   }
 }
 

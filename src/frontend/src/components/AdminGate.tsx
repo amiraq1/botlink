@@ -12,6 +12,7 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -106,10 +107,16 @@ function Panel({
 function LoadingPanel({ label }: { label: string }) {
   return (
     <Panel ocid="auth.loading_state" title="لحظة واحدة…">
-      <div className="flex flex-col items-center gap-3 py-2">
-        <span className="size-6 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
+      <output
+        aria-live="polite"
+        className="flex flex-col items-center gap-3 py-2"
+      >
+        <span
+          aria-hidden="true"
+          className="size-6 animate-spin rounded-full border-2 border-border-strong border-t-primary"
+        />
         <p className="text-sm text-muted-foreground">{label}</p>
-      </div>
+      </output>
     </Panel>
   );
 }
@@ -123,6 +130,7 @@ function LoginPrompt() {
   const queryClient = useQueryClient();
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<LoginError | null>(null);
   const [cooldown, setCooldown] = useState(0);
   // Whether the cooldown length came from the server's Retry-After header;
@@ -142,7 +150,8 @@ function LoginPrompt() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (password.length === 0 || locked) return;
+    if (password.length === 0 || locked || submittingRef.current) return;
+    submittingRef.current = true;
     setPending(true);
     setError(null);
     try {
@@ -155,16 +164,21 @@ function LoginPrompt() {
         setCooldownFromServer(err.retryAfterSec !== null);
         setError("rate");
       } else if (
-        err instanceof Error &&
+        err instanceof ApiError &&
+        err.status === 503 &&
         err.message.includes("not configured")
       ) {
         setError("config");
-      } else if (err instanceof ApiError) {
+      } else if (
+        err instanceof ApiError &&
+        (err.status === 401 || err.status === 403)
+      ) {
         setError("invalid");
       } else {
         setError("network");
       }
     } finally {
+      submittingRef.current = false;
       setPending(false);
     }
   };
@@ -197,27 +211,37 @@ function LoginPrompt() {
       }
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-        <div className="relative">
-          <Lock
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 start-3 my-auto size-4 text-muted-foreground"
-          />
-          <Input
-            type="password"
-            dir="ltr"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (error !== "rate") setError(null);
-            }}
-            placeholder="كلمة المرور"
-            autoComplete="current-password"
-            aria-label="كلمة مرور المشرف"
-            data-ocid="auth.password_input"
-            disabled={locked}
-            aria-invalid={error !== null || undefined}
-            className="h-11 ps-10 text-center"
-          />
+        <div className="flex flex-col gap-1.5 text-start">
+          <label
+            htmlFor="admin-password"
+            className="text-sm font-medium text-foreground"
+          >
+            كلمة مرور المشرف
+          </label>
+          <div className="relative">
+            <Lock
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 start-3 my-auto size-4 text-muted-foreground"
+            />
+            <Input
+              id="admin-password"
+              name="password"
+              type="password"
+              dir="ltr"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error !== "rate") setError(null);
+              }}
+              placeholder="كلمة المرور"
+              autoComplete="current-password"
+              data-ocid="auth.password_input"
+              disabled={locked}
+              aria-invalid={error !== null ? true : undefined}
+              aria-describedby={errorText ? "admin-login-error" : undefined}
+              className="h-11 ps-10 text-center"
+            />
+          </div>
         </div>
         <Button
           type="submit"
@@ -237,6 +261,7 @@ function LoginPrompt() {
       </form>
       {errorText ? (
         <p
+          id="admin-login-error"
           role="alert"
           aria-live="polite"
           data-ocid="auth.error_state"

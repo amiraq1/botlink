@@ -77,7 +77,7 @@
 | `UI-011` | الشريط العلوي للمحادثة (`ChatTopBar.tsx`) | `320×640` | `S3` | `FIXED` (المرحلة 3 — `agent/ui-phase-3`) | ضُبط تخطيط `ChatTopBar.tsx` ليبقى `sticky top-0` مع فواصل أنظف على `320px` (`topbarVisibleInViewport: true`, `overflowPx: 0` في `docs/ui-audit/phase3/group-chat-320x640.webp`). | المرحلة 3 |
 | `UI-012` | التلميحات (`tooltip.tsx`) | الكل | `S3` | `VERIFIED` | عناصر التلميح المخفية (`pointer-events-none absolute left-1/2 z-50 w-max`) في شريط المحادثة تتجاوز حدود العرض يمينًا (`right: 1463` على `1440px`, `right: 421` على `390px`, `right: 351` على `320px`). | المرحلة 3 / 6 |
 | `UI-013` | قائمة المجموعات (`GroupCard.tsx`) | الكل | `S3` | `FIXED` (المرحلة 1 — عرض `#id`؛ تنظيف بيانات الإنتاج: `OWNER-DECISION`) | عند وجود مجموعتين بالاسم نفسه («فريق البوتات») تُعرض كل صفوف الـAPI كما هي دون إخفاء مع تمييز كل بطاقة بوسم `#id` (`GroupCard.tsx`، `#١` و`#٢` في `docs/ui-audit/phase1/groups-list-1440x900.webp` و`320x640.webp`). تم التحقق من `useAdminQueries.ts` و`GroupsList.tsx` (`key={group.id.toString()}`): لا يوجد أي تكرار في طبقة العرض؛ وأي تكرار فعلي في الإنتاج ناتج عن صفّين في قاعدة البيانات (`OWNER-DECISION`). | المرحلة 1 |
-| `UI-014` | تسجيل الدخول (`AdminGate.tsx`) | الكل | `S3` | `VERIFIED` | في `AdminGate.tsx:162-163` يُحوَّل أي `ApiError` عدا `429` و`"not configured"` (بما في ذلك `500` أو `400`) إلى «كلمة المرور غير صحيحة. حاول مرة أخرى.» بدل التمييز عن `401`، كما يفتقر مؤشر التحميل في `LoadingPanel` (`AdminGate.tsx:110`) إلى `role="status"`/`aria-label`. | المرحلة 5 |
+| `UI-014` | تسجيل الدخول (`AdminGate.tsx`) | الكل | `S3` | `FIXED` (المرحلة 5 — `agent/ui-phase-5`) | أُضيف `<label htmlFor="admin-password">` وحارس `submittingRef`، وفُصل خطأ المصادقة (`401`/`403` -> «كلمة المرور غير صحيحة. حاول مرة أخرى.») عن أخطاء الخادم والشبكة (`502`/network -> «تعذّر الاتصال بالخادم. تحقق من الشبكة ثم أعد المحاولة.»)، كما حُوّل `LoadingPanel` إلى `<output aria-label={label} aria-live="polite">` (`docs/ui-audit/phase5/`). | المرحلة 5 |
 
 ## 5. نتائج مصفوفة الفحوصات (المرحلة 0 — مخرجات خام)
 
@@ -200,4 +200,32 @@
 - `pnpm build`: `exit 0`
 - `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`exit 0`)؛ و`go test -race ./...` يُفحص على Linux CI لغياب `gcc` محليًا.
 - التحقق بالمتصفح (`11` لقطة في `docs/ui-audit/phase4/` عبر `1440×900`, `390×844`, `320×640`): `overflowPx = 0`، `axeViolations = []`، `modalsCount = 0`، `markdownTagCount = 0`، `doubleSubmitPostCount = 1`، `pageErrors = []`، ونجاح حالات `502` وإرسال الرد و`SmartWaitButton`.
+
+## 10. ملخص المرحلة 5 (`ui-phase-5`)
+
+### أ. بوابة الدخول وإدارة الجلسات والأمان الظاهري
+- **`AdminGate.tsx` و`api.ts`:**
+  - إضافة تسمية مرئية مرتبطة بحقل كلمة المرور الوحيد (`<label htmlFor="admin-password">كلمة مرور المشرف</label>`)، مع `aria-invalid` صريح و`aria-describedby="admin-login-error"` عند وجود خطأ.
+  - توحيد رسالة خطأ المصادقة (`401`/`403`): «كلمة المرور غير صحيحة. حاول مرة أخرى.» دون أي تلميح لطول الكلمة أو تفاصيل داخلية، وفصل أخطاء الخادم و`502` وانقطاع الشبكة برسالة محايدة («تعذّر الاتصال بالخادم. تحقق من الشبكة ثم أعد المحاولة.») بدل تحويلها إلى خطأ كلمة مرور (`UI-014`).
+  - تحديث `checkAuth()` في `api.ts` لإعادة رمي أخطاء الشبكة/`502` بدل إرجاع `false` صامتًا، حتى يظهر مسار خطأ التحقق من الصلاحية (`auth.error_state` + زر «إعادة المحاولة») عند تعطل الخادم.
+  - تحسين مؤشر التحميل (`LoadingPanel`) باستخدام عنصر `<output>` الدلالي، وحالة تحميل صريحة على زر الدخول (`"جارٍ تسجيل الدخول…"` + تعطيل + حارس متزامن `submittingRef` يمنع الإرسال المزدوج: `doubleSubmitLoginPosts = 1`).
+- **`LogoutButton.tsx`:** إضافة حوار تأكيد صريح (`AlertDialog`, `data-ocid="auth.revoke_dialog"`) قبل استدعاء `POST /api/admin/sessions/revoke-all` (المثبت في `U4`) مع حارس إبطال مزدوج `revokingRef` ومعالجة خطأ `502` داخل الحوار دون تسجيل خروج محلي زائف عند فشل الإبطال، وتوجيه نظيف لبوابة الدخول `/admin` بعد إبطال كل الجلسات أو تسجيل الخروج.
+- **التحقق الأمني الظاهري:** تم التحقق في المتصفح من أن كوكي `botlink_admin` يحمل `httpOnly: true` و`SameSite: Strict`، وأن `localStorage` و`sessionStorage` فارغان (`storageKeysEmpty: true`)، وأن كلمة المرور (الصحيحة أو الخاطئة) لا تظهر في أي URL أو سجل `console` أو استجابة API، وأن `POST /api/admin/sessions/revoke-all` يبطل جلسة متصفح آخر نشط على الخادم (`otherSessionBeforeRevoke: true` -> `false`).
+
+### ب. مقارنة حجم الحزمة بالمرحلة 0 (`pnpm build`)
+| الفئة | المرحلة 0 (خام / gzip) | المرحلة 5 (خام / gzip) | الفرق عن المرحلة 0 (gzip) |
+| :--- | ---: | ---: | ---: |
+| **JS** | 536,395 / 162,980 B | 556,227 / 167,858 B | +4,878 B (+2.99%) |
+| **CSS** | 57,949 / 11,347 B | 60,113 / 11,566 B | +219 B (+1.93%) |
+| **الإجمالي** | **594,344 / 174,327 B** | **616,340 / 179,424 B** | **+5,097 B (+2.92%)** |
+| `AgentRoomPage` | — | 10,562 / 3,482 B (`BPhCbFdL`) | ضمن تقسيم الحزم دون تغيير سلوكي |
+
+### ج. نتائج فحوصات المرحلة 5
+- `pnpm --filter botlink-frontend exec biome check --write src/lib/api.ts src/components/AdminGate.tsx src/components/LogoutButton.tsx`: `exit 0` (`Checked 3 files`).
+- `pnpm typecheck`: `tsc --noEmit` (`exit 0`)
+- `pnpm test`: `13/13` pass (`exit 0`)
+- `pnpm build`: `exit 0`
+- `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`exit 0`)؛ و`go test -race ./...` يُفحص على Linux CI لغياب `gcc` محليًا.
+- التحقق بالمتصفح (`12` لقطة في `docs/ui-audit/phase5/` عبر `1440×900`, `390×844`, `320×640`): `overflowPx = 0`، `axeViolations = []`، `pageErrors = []`.
+
 
