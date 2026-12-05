@@ -2,19 +2,29 @@ import BotAvatar from "@/components/chat/BotAvatar";
 import { useSendLeaderMessage } from "@/hooks/useAdminQueries";
 import type { GroupDetail } from "@/lib/api";
 import {
-  QUICK_INTERVENTIONS,
   applyMentionAutocomplete,
   filterMentionMembers,
   findMentionTrigger,
 } from "@/lib/chatOps";
 import { accentClass, isMemberOnline } from "@/lib/convert";
 import { cn } from "@/lib/utils";
-import { ChevronDown, ChevronUp, SendHorizontal, Sparkles } from "lucide-react";
 import {
+  Camera,
+  FileText,
+  Image as ImageIcon,
+  Mic,
+  Paperclip,
+  SendHorizontal,
+  Smile,
+  X,
+} from "lucide-react";
+import {
+  type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -25,9 +35,53 @@ export interface ComposerHandle {
   insertQuote: (snippet: string) => void;
 }
 
+interface PendingAttachment {
+  id: string;
+  name: string;
+  size: number;
+  kind: "image" | "file";
+}
+
+const BUILT_IN_EMOJIS: readonly string[] = [
+  "👍",
+  "❤️",
+  "😂",
+  "🎉",
+  "🔥",
+  "👏",
+  "✨",
+  "💡",
+  "🚀",
+  "⚡",
+  "🤔",
+  "👀",
+  "✅",
+  "📊",
+  "📝",
+  "🔍",
+  "🤝",
+  "🙏",
+  "💯",
+  "⭐",
+  "🎯",
+  "📌",
+  "💬",
+  "🤖",
+];
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const ICON_BTN =
+  "flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40 sm:size-10";
+
 /**
- * Sticky composer: @mention chips, @ autocomplete listbox, optional quick-intervention
- * chips, text input, and round Send button. Disabled while sending or once ended.
+ * Sticky Messenger-style composer: attachment preview chips (local Stage-1 preview only),
+ * @ autocomplete listbox while typing @, built-in emoji popover, input, and 6 action controls.
  */
 const Composer = forwardRef<
   ComposerHandle,
@@ -40,9 +94,16 @@ const Composer = forwardRef<
   const [caretPos, setCaretPos] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  const [showQuick, setShowQuick] = useState(true);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [micNoticeOpen, setMicNoticeOpen] = useState(false);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [error, setError] = useState<string | null>(null);
+
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const emojiWrapRef = useRef<HTMLDivElement>(null);
+  const attachmentSeqRef = useRef(0);
   const sendingRef = useRef(false);
   const send = useSendLeaderMessage();
 
@@ -72,13 +133,60 @@ const Composer = forwardRef<
     [ended, focusInputAt, send.isPending],
   );
 
-  const insertText = (snippet: string) => {
-    if (ended || send.isPending || !snippet) return;
-    setText((current) => {
-      const spacer = current.length > 0 && !current.endsWith(" ") ? " " : "";
-      return `${current}${spacer}${snippet}`;
-    });
-    focusInputAt();
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const handlePointer = (event: MouseEvent) => {
+      if (
+        emojiWrapRef.current &&
+        !emojiWrapRef.current.contains(event.target as Node)
+      ) {
+        setEmojiOpen(false);
+      }
+    };
+    const handleKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setEmojiOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointer);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handlePointer);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [emojiOpen]);
+
+  const insertEmoji = (emoji: string) => {
+    if (ended || send.isPending) return;
+    const pos = Math.max(0, Math.min(caretPos, text.length));
+    const nextText = `${text.slice(0, pos)}${emoji}${text.slice(pos)}`;
+    setText(nextText);
+    setEmojiOpen(false);
+    focusInputAt(pos + emoji.length);
+  };
+
+  const handleFilesSelected = (
+    event: ChangeEvent<HTMLInputElement>,
+    kind: "image" | "file",
+  ) => {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (picked.length === 0) return;
+    setError(null);
+    setAttachments((prev) => [
+      ...prev,
+      ...picked.map((f) => {
+        attachmentSeqRef.current += 1;
+        return {
+          id: `${kind}-${attachmentSeqRef.current}`,
+          name: f.name,
+          size: f.size,
+          kind,
+        };
+      }),
+    ]);
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
   };
 
   const trigger = useMemo(
@@ -135,10 +243,17 @@ const Composer = forwardRef<
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (ended || sendingRef.current || send.isPending) return;
     const captured = text.trim();
-    if (!captured || ended || sendingRef.current || send.isPending) return;
+    if (!captured) {
+      if (attachments.length > 0) {
+        setError("إرسال الملفات غير متاح بعد — اكتب رسالة نصية للإرسال.");
+      }
+      return;
+    }
     sendingRef.current = true;
     setError(null);
+    setEmojiOpen(false);
     setText("");
     setCaretPos(0);
     setDismissedKey(null);
@@ -162,67 +277,77 @@ const Composer = forwardRef<
     <form
       onSubmit={handleSubmit}
       data-ocid="groupchat.composer"
-      className="admin-composer sticky bottom-0 shrink-0 px-3 pt-2 md:px-6"
+      className="admin-composer sticky bottom-0 shrink-0 px-2.5 pt-2 md:px-6"
     >
       <div className="relative mx-auto flex w-full max-w-3xl flex-col gap-1.5">
-        {detail.members.length > 0 ? (
-          <div className="flex items-center gap-2">
-            <div
-              data-ocid="groupchat.mention_list"
-              className="scrollbar-thin -mx-1 flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto px-1 pb-0.5 md:flex-wrap md:overflow-x-visible"
-            >
-              {detail.members.map((m, i) => (
-                <button
-                  key={m.botId}
-                  type="button"
-                  data-ocid={`groupchat.mention_chip.${i + 1}`}
-                  onClick={() => insertText(`@${m.name} `)}
-                  disabled={ended || send.isPending}
-                  dir="auto"
-                  className={cn(
-                    accentClass(m.accentColor, m.name),
-                    "mention-chip min-h-8 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
-                  )}
+        {attachments.length > 0 ? (
+          <div
+            data-ocid="groupchat.attachment_list"
+            className="flex flex-col gap-1 rounded-2xl border border-border bg-elevated/60 px-3 py-2"
+          >
+            <div className="flex flex-wrap gap-1.5">
+              {attachments.map((file, i) => (
+                <span
+                  key={file.id}
+                  data-ocid={`groupchat.attachment_chip.${i + 1}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs text-foreground"
                 >
-                  <bdi dir="auto">@{m.name}</bdi>
-                </button>
+                  {file.kind === "image" ? (
+                    <ImageIcon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-primary"
+                    />
+                  ) : (
+                    <FileText
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-primary"
+                    />
+                  )}
+                  <bdi dir="auto" className="max-w-[11rem] truncate font-medium">
+                    {file.name}
+                  </bdi>
+                  {file.size > 0 ? (
+                    <span
+                      dir="ltr"
+                      className="font-mono text-2xs text-muted-foreground"
+                    >
+                      {formatFileSize(file.size)}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={`إزالة ${file.name}`}
+                    onClick={() => removeAttachment(file.id)}
+                    className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-background/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                  >
+                    <X aria-hidden="true" className="size-3" />
+                  </button>
+                </span>
               ))}
             </div>
-            <button
-              type="button"
-              data-ocid="groupchat.quick_interventions_toggle"
-              aria-expanded={showQuick}
-              onClick={() => setShowQuick((v) => !v)}
-              className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary/70 px-2.5 text-2xs font-semibold text-foreground-secondary transition-colors duration-fast hover:border-border-strong hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
-              <Sparkles aria-hidden="true" className="size-3 text-primary" />
-              <span className="sr-only sm:not-sr-only">تدخلات سريعة</span>
-              {showQuick ? (
-                <ChevronUp aria-hidden="true" className="size-3" />
-              ) : (
-                <ChevronDown aria-hidden="true" className="size-3" />
-              )}
-            </button>
+            <p className="text-2xs text-muted-foreground">
+              معاينة محلية فقط — إرسال الملفات غير متاح بعد في هذه المرحلة.
+            </p>
           </div>
         ) : null}
 
-        {showQuick ? (
+        {micNoticeOpen ? (
           <div
-            data-ocid="groupchat.quick_interventions_list"
-            className="scrollbar-thin -mx-1 flex flex-nowrap gap-1.5 overflow-x-auto px-1 pb-0.5 md:flex-wrap md:overflow-x-visible"
+            role="status"
+            data-ocid="groupchat.mic_notice"
+            className="flex items-center justify-between gap-2 rounded-full border border-border bg-elevated/75 px-3 py-1.5 text-xs text-foreground-secondary"
           >
-            {QUICK_INTERVENTIONS.map((preset, i) => (
-              <button
-                key={preset.id}
-                type="button"
-                data-ocid={`groupchat.quick_intervention.${i + 1}`}
-                onClick={() => insertText(preset.text)}
-                disabled={ended || send.isPending}
-                className="inline-flex min-h-8 shrink-0 items-center rounded-full border border-border-subtle bg-surface/80 px-2.5 text-2xs font-medium text-foreground-secondary transition-colors duration-fast hover:border-border-strong hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-45"
-              >
-                {preset.label}
-              </button>
-            ))}
+            <span>
+              التسجيل الصوتي غير متاح بعد — اكتب رسالتك كنص في هذه المرحلة.
+            </span>
+            <button
+              type="button"
+              aria-label="إغلاق تنبيه التسجيل الصوتي"
+              onClick={() => setMicNoticeOpen(false)}
+              className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X aria-hidden="true" className="size-3.5" />
+            </button>
           </div>
         ) : null}
 
@@ -236,7 +361,7 @@ const Composer = forwardRef<
           </p>
         ) : null}
 
-        <div className="relative">
+        <div ref={emojiWrapRef} className="relative">
           {autocompleteOpen ? (
             <div
               id="composer-mention-listbox"
@@ -245,7 +370,7 @@ const Composer = forwardRef<
               tabIndex={-1}
               aria-label="إكمال الإشارة إلى البوت"
               data-ocid="groupchat.mention_autocomplete"
-              className="absolute bottom-full start-0 end-0 z-30 mb-2 max-h-52 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-lg"
+              className="scrollbar-thin absolute bottom-full start-0 end-0 z-30 mb-2 max-h-52 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-lg"
             >
               {suggestions.map((m, idx) => {
                 const selected = idx === clampedActiveIndex;
@@ -290,7 +415,86 @@ const Composer = forwardRef<
             </div>
           ) : null}
 
-          <div className="flex items-end gap-1.5 rounded-full border border-border bg-elevated/50 p-1.5 transition-[border-color,box-shadow] duration-fast focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/60">
+          {emojiOpen ? (
+            <div
+              role="dialog"
+              aria-label="لوحة الرموز التعبيرية"
+              data-ocid="groupchat.emoji_picker"
+              className="absolute bottom-full start-0 z-30 mb-2 w-72 max-w-full rounded-2xl border border-border bg-popover p-2 shadow-lg"
+            >
+              <div className="grid grid-cols-6 gap-1">
+                {BUILT_IN_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => insertEmoji(emoji)}
+                    className="flex size-10 items-center justify-center rounded-xl text-lg transition-colors duration-fast hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => handleFilesSelected(e, "file")}
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => handleFilesSelected(e, "image")}
+          />
+
+          <div className="flex items-center gap-0.5 rounded-full border border-border bg-elevated/60 px-1.5 py-1 transition-[border-color,box-shadow] duration-fast focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/60 sm:gap-1 sm:px-2">
+            <button
+              type="button"
+              data-ocid="groupchat.attach_button"
+              disabled={ended || send.isPending}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="إرفاق ملف"
+              className={ICON_BTN}
+            >
+              <Paperclip aria-hidden="true" className="size-4 sm:size-5" />
+            </button>
+
+            <button
+              type="button"
+              data-ocid="groupchat.camera_button"
+              disabled={ended || send.isPending}
+              onClick={() => cameraInputRef.current?.click()}
+              aria-label="التقاط أو اختيار صورة"
+              className={ICON_BTN}
+            >
+              <Camera aria-hidden="true" className="size-4 sm:size-5" />
+            </button>
+
+            <button
+              type="button"
+              data-ocid="groupchat.emoji_button"
+              disabled={ended || send.isPending}
+              aria-expanded={emojiOpen}
+              onClick={() => setEmojiOpen((open) => !open)}
+              aria-label="إدراج رمز تعبيري"
+              className={cn(
+                ICON_BTN,
+                emojiOpen && "bg-secondary text-foreground",
+              )}
+            >
+              <Smile aria-hidden="true" className="size-4 sm:size-5" />
+            </button>
+
             <input
               ref={inputRef}
               value={text}
@@ -327,24 +531,37 @@ const Composer = forwardRef<
               placeholder={
                 ended
                   ? "انتهت المحادثة ولا يمكن إرسال رسائل"
-                  : "اكتب رسالة للفريق أو استخدم @اسم_البوت…"
+                  : "اكتب رسالتك..."
               }
-              className="h-11 min-w-0 flex-1 bg-transparent px-3 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
+              className="h-10 min-w-0 flex-1 bg-transparent px-1.5 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 sm:h-11 sm:px-2 md:text-sm"
             />
+
             <button
               type="submit"
               data-ocid="groupchat.send_button"
               disabled={!canSend}
               aria-label="إرسال الرسالة"
-              className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary text-sm font-bold text-primary-foreground transition-[background-color,opacity] duration-fast hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-4"
+              className="bg-composer-send inline-flex size-9 shrink-0 items-center justify-center rounded-full shadow-xs transition-[background-color,opacity] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-65 sm:size-11"
             >
-              <span className="hidden sm:inline">
-                {send.isPending ? "جارٍ الإرسال…" : "إرسال"}
-              </span>
               <SendHorizontal
                 aria-hidden="true"
-                className="size-4 rtl:-scale-x-100"
+                className="size-4 rtl:-scale-x-100 sm:size-5"
               />
+            </button>
+
+            <button
+              type="button"
+              data-ocid="groupchat.mic_button"
+              disabled={ended || send.isPending}
+              aria-pressed={micNoticeOpen}
+              onClick={() => setMicNoticeOpen((open) => !open)}
+              aria-label="تسجيل صوتي"
+              className={cn(
+                ICON_BTN,
+                micNoticeOpen && "bg-secondary text-foreground",
+              )}
+            >
+              <Mic aria-hidden="true" className="size-4 sm:size-5" />
             </button>
           </div>
         </div>

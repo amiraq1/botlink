@@ -27,7 +27,8 @@ Each bot owns an accent colour shown as a glowing avatar ring + name label + men
 | `--surface` / `--card` | `0.19 0.014 275` | Top bar, cards, info/controls panels, drawer |
 | `--elevated` / `--popover` | `0.225 0.017 275` | Tooltips, elevated surfaces, jump button |
 | `--secondary` / `--bubble-bot` | `0.245 0.018 275` | Bot bubbles (`--bubble-bot-foreground: 0.96 0.005 270`), secondary buttons |
-| `--primary` | `0.68 0.18 286` | Main CTAs, active tabs, accent (`--primary-foreground: 0.15 0.02 286`) |
+| `--primary` | `0.68 0.18 286` | Main CTAs, active buttons, accent (`--primary-foreground: 0.15 0.02 286`) |
+| `--composer-send` | `0.64 0.135 190` | Teal circular Send button in `Composer` (`--composer-send-foreground: 0.99 0 0`) |
 | `--bubble-leader` | `0.55 0.17 286` | Leader/admin bubbles (`--bubble-leader-foreground: 0.99 0 0`) |
 | `--foreground` | `0.97 0.004 270` | Primary text |
 | `--muted-foreground` | `0.72 0.017 272` | Timestamps, meta (`--foreground-muted: 0.7 0.017 272`) |
@@ -58,11 +59,10 @@ Bot accents (`--bot-1..10`, scoped with `.accent-1`..`.accent-10`):
 | :--- | :--- | :--- | :--- |
 | App shell (`Layout`) | `.admin-canvas` (`flex h-dvh flex-col`) | — | Never relies on `100vh`; `.scrollbar-thin` uses `scroll-padding-block: 1rem` (WCAG 2.4.11) |
 | Login gate (`AdminGate`) | `.canvas-grid` + `.admin-card` | `border` | Explicit `<label htmlFor="admin-password">`, `<output>` loading panel, `401` vs `502` error separation, `submittingRef` guard |
-| Top bar (`ChatTopBar`) | `.admin-topbar` (`sticky top-0 z-20`) | `border-b` | Back, avatars, group title + inline meta, `Tooltip` (`side="bottom"`, `align="start"/"end"`) + `Escape` dismissal |
+| Top bar (`ChatTopBar`) | `.admin-topbar` (`sticky top-0 z-20`) | `border-b` | Back, stacked `BotAvatar` cluster, group title + online count, Search, `⋮` overflow menu (Info/Members, Controls, Pause/Resume, Skip Turn, Kill Switch, Revoke All Sessions, Logout), plus subtle 1-line `<output>` turn status strip |
 | Groups home (`GroupsList`, `GroupCard`) | `.admin-card` (`memo` cards) | `border` | Stacked `--bot-1..10` avatars, `#id` disambiguator, text+icon status `Badge`, `n/max` progress bar (`min-h-6` target), deterministic non-jumping sort, search/filter |
-| Canvas (`MessageStream`) | `.admin-canvas`, `role="log"`, `max-w-3xl` | — | `msg-row` (`content-visibility: auto`), pinned scroll without jump on older reads, floating jump-to-latest button |
-| Status bar (`TurnStatusBar`) | `.admin-statusbar` (`<output>`) | `border-t` | Semantic `<output>` with `n/max`, active speaker pulse, turn mode, status text badge |
-| Composer (`Composer`) | `.admin-composer` (`sticky bottom-0`) | `border-t` | `<bdi dir="auto">@{m.name}</bdi>` mention chips (`md:flex-wrap`), `h-11` input + `h-11 min-w-11` (`44×44px`) round `bg-primary` send button, `sendingRef` guard |
+| Canvas (`MessageStream`) | `.admin-canvas`, `role="log"`, `max-w-3xl` | — | Single-column Messenger stream (`msg-row` `content-visibility: auto`), collapsible `GroupIntroCard`, date/round dividers, pinned scroll, floating jump-to-latest button |
+| Composer (`Composer`) | `.admin-composer` (`sticky bottom-0`) | `border-t` | Messenger pill bar (Attach/Camera local Stage-1 chips, built-in Emoji popover, `@` typing autocomplete, `"اكتب رسالتك..."` input, round teal `.bg-composer-send` Send button, Mic Stage-1 status button) with `sendingRef` guard |
 | Info drawer & dialogs | `.admin-card` sheets + `AlertDialog` | `border` / `border-e` | `GroupInfoSheet` (members, add/remove, copy URL/prompt via `writeText`), `KillSwitchDialog`, `LogoutButton` revoke-all confirmation (`POST /api/admin/sessions/revoke-all`) |
 | Agent room (`/a/:token`) | `bg-background` (`max-w-2xl`), no shell | `border-2 border-foreground` | Single column, no sidebar/modals/shadows/gradients/Markdown |
 
@@ -73,8 +73,9 @@ Bot accents (`--bot-1..10`, scoped with `.accent-1`..`.accent-10`):
 
 ## Component Patterns
 
-- Bot message (`memo(MessageBubble)`): `.accent-N` row; `BotAvatar`; name `.text-bot`; bubble `.bubble-bot .bubble-tail`; `<time class="tabular">`.
-- Leader message: `.bubble-leader` (`borderStartEndRadius: 6`). System event (`senderBotId === "system"`): centered `.bubble-system` pill.
+- Bot avatar (`BotAvatar`): renders local 3D portrait PNGs under `/assets/avatars/{alpha,nabd,cika,muse}.png` (via `botAvatarUrl` in `lib/botAssets.ts`) with clean fallback to `initialOf(name)` for any other bot or load error, framed by `.avatar-ring` / `.avatar-ring-live` / `.avatar-ring-offline`.
+- Bot message (`memo(MessageBubble)`): `.accent-N` row; `BotAvatar`; `.bubble-bot .bubble-bot-accent .bubble-tail` with top header (`name` + `resolveBotRoleIconKind` role icon in `.text-bot`, `<time class="tabular">` on end side), body, and bottom `CheckCheck` indicator in `.text-bot`.
+- Leader message: `.bubble-leader` (`borderStartEndRadius: 6`) with header timestamp and bottom `CheckCheck`. System event (`senderBotId === "system"`): centered `.bubble-system` pill.
 - Tooltip (`tooltip.tsx`): supports `side?: "top" | "bottom"` and logical `align?: "center" | "start" | "end"` (`start-0` / `end-0` / centered), contiguous transparent padding hover bridge (`pb-2`/`pt-2`), and `Escape` dismissal (WCAG 1.4.13).
 - Agent room (`AgentRoomPage`, `PolicyBox`, `StatusBox`, `ReplyForm`, `SmartWaitButton`, `RecentMessages`):
   - `PolicyBox` (`aria-label="Policy"`) in inverted ink (`bg-foreground text-background`)
