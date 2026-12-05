@@ -80,7 +80,7 @@ func dueMockSpeaker(ctx context.Context, q querier, groupID, nowMs int64) (*Grou
 // processDueMockTx applies due mock replies for one group: if an active
 // speaker is a mock past mockDelaySec, it posts the mock message(s) and
 // advances the turn/round. No-op otherwise.
-func (s *Store) processDueMockTx(ctx context.Context, conn *sql.Conn, groupID int64, nowMs int64) error {
+func (s *Store) processDueMockTx(ctx context.Context, conn sqlExecutor, groupID int64, nowMs int64) error {
 	g, err := loadGroup(ctx, conn, groupID)
 	if err != nil {
 		if err == ErrNotFound {
@@ -172,7 +172,7 @@ func (s *Store) processDueMockTx(ctx context.Context, conn *sql.Conn, groupID in
 
 // ProcessDueMock applies a due mock reply for one group (public wrapper).
 func (s *Store) ProcessDueMock(ctx context.Context, groupID int64, nowMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		return s.processDueMockTx(ctx, conn, groupID, nowMs)
 	})
 }
@@ -190,7 +190,7 @@ func (s *Store) NextDue(ctx context.Context, groupID, nowMs, timeoutMs int64) (D
 	if timeoutMs <= 0 {
 		timeoutMs = s.turnTimeoutMs
 	}
-	g, err := loadGroup(ctx, s.ro, groupID)
+	g, err := loadGroup(ctx, s.readExec(), groupID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return DueState{}, nil
@@ -208,7 +208,7 @@ func (s *Store) NextDue(ctx context.Context, groupID, nowMs, timeoutMs int64) (D
 		for _, id := range g.TurnQueue {
 			pending[id] = struct{}{}
 		}
-		rows, err := s.ro.QueryContext(ctx,
+		rows, err := s.readExec().QueryContext(ctx,
 			"SELECT bot_id, is_mock FROM bot_members WHERE group_id = ?", groupID)
 		if err != nil {
 			return DueState{}, err
@@ -247,7 +247,7 @@ func (s *Store) NextDue(ctx context.Context, groupID, nowMs, timeoutMs int64) (D
 		return DueState{}, nil
 	}
 	var isMock int
-	err = s.ro.QueryRowContext(ctx,
+	err = s.readExec().QueryRowContext(ctx,
 		"SELECT is_mock FROM bot_members WHERE group_id = ? AND bot_id = ?",
 		groupID, *g.CurrentTurnBotID).Scan(&isMock)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -281,7 +281,7 @@ func (s *Store) ProcessDueGroup(ctx context.Context, groupID, nowMs, timeoutMs i
 
 // RunningGroupIDs lists groups whose turn can expire, using idx_groups_status.
 func (s *Store) RunningGroupIDs(ctx context.Context) ([]int64, error) {
-	rows, err := s.ro.QueryContext(ctx, "SELECT id FROM groups WHERE status = 'running'")
+	rows, err := s.readExec().QueryContext(ctx, "SELECT id FROM groups WHERE status = 'running'")
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +302,7 @@ func (s *Store) RunningGroupIDs(ctx context.Context) ([]int64, error) {
 func (s *Store) RoomGroupForToken(ctx context.Context, token string) (int64, bool, error) {
 	var groupID int64
 	h := HashToken(token)
-	err := s.ro.QueryRowContext(ctx, `
+	err := s.readExec().QueryRowContext(ctx, `
 		SELECT b.group_id FROM bot_members b
 		WHERE b.token_hash = ?
 		  AND NOT EXISTS (
@@ -322,12 +322,12 @@ func (s *Store) RoomGroupForToken(ctx context.Context, token string) (int64, boo
 // read-check-rotate sequence runs inside BEGIN IMMEDIATE, so a late reply
 // racing the sweeper is either fully accepted or fully rejected.
 func (s *Store) ProcessExpiredTurn(ctx context.Context, groupID, nowMs, timeoutMs int64) error {
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		return s.processExpiredTurnTx(ctx, conn, groupID, nowMs, timeoutMs)
 	})
 }
 
-func (s *Store) processExpiredTurnTx(ctx context.Context, conn *sql.Conn, groupID, nowMs, timeoutMs int64) error {
+func (s *Store) processExpiredTurnTx(ctx context.Context, conn sqlExecutor, groupID, nowMs, timeoutMs int64) error {
 	if timeoutMs <= 0 {
 		timeoutMs = s.turnTimeoutMs
 	}

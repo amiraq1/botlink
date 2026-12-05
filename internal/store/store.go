@@ -84,18 +84,18 @@ func (s *Store) PruneOldMessages(ctx context.Context) error {
 		return nil
 	}
 	var maxID int64
-	if err := s.ro.QueryRowContext(ctx, "SELECT COALESCE(MAX(id), 0) FROM messages").Scan(&maxID); err != nil {
+	if err := s.readExec().QueryRowContext(ctx, "SELECT COALESCE(MAX(id), 0) FROM messages").Scan(&maxID); err != nil {
 		return err
 	}
 	if maxID == s.lastPruneMaxID.Load() {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.writeExec().ExecContext(ctx,
 		`DELETE FROM messages WHERE id IN (
 			SELECT id FROM (
 				SELECT id, ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY id DESC) AS rn
 				FROM messages
-			) WHERE rn > ?
+			) AS ranked WHERE rn > ?
 		)`, messageRetention); err != nil {
 		return err
 	}
@@ -396,15 +396,15 @@ type presenceTouch struct {
 }
 
 type Store struct {
-	dbPath string
+	dbPath  string
+	dialect dbDialect
 
-	// db is the single writer connection. All mutations run through
-	// immediateTx on this pool (MaxOpenConns=1), so BEGIN IMMEDIATE never
-	// contends with another writer inside the process.
+	// db is the writer pool (MaxOpenConns=1 on SQLite; connection pool on Postgres).
 	db *sql.DB
-	// ro is a separate read-only pool. WAL lets these readers run while a
-	// writer is active, so polling never queues behind a write transaction.
+	// ro is the read pool (separate WAL reader pool on SQLite; same pool on Postgres).
 	ro *sql.DB
+	w  sqlExecutor
+	r  sqlExecutor
 
 	encryptionKey []byte
 
@@ -438,6 +438,20 @@ func (s *Store) SetEncryptionKey(key []byte) {
 
 func (s *Store) key() []byte {
 	return s.encryptionKey
+}
+
+func (s *Store) readExec() sqlExecutor {
+	if s.r != nil {
+		return s.r
+	}
+	return dialectExecutor{inner: s.ro, dialect: s.dialect}
+}
+
+func (s *Store) writeExec() sqlExecutor {
+	if s.w != nil {
+		return s.w
+	}
+	return dialectExecutor{inner: s.db, dialect: s.dialect}
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
@@ -528,10 +542,45 @@ func readPoolSize() int {
 	return n
 }
 
-// Open creates parent directories, opens (or creates) the SQLite database
-// and applies the schema with WAL mode, foreign keys and a busy timeout.
-// An optional encryption key (at least 32 bytes) can be provided for token encryption.
+// Open creates parent directories and opens SQLite (default) or PostgreSQL
+// when path starts with postgres:// or postgresql://.
+// An encryption key of at least 32 bytes is required for token encryption.
 func Open(path string, encryptionKey ...[]byte) (*Store, error) {
+	if len(encryptionKey) == 0 || len(encryptionKey[0]) < 32 {
+		return nil, errors.New("store: TOKEN_ENCRYPTION_KEY is required (at least 32 bytes)")
+	}
+	if isPostgresDSN(path) {
+		pgDB, err := openPostgres(context.Background(), path)
+		if err != nil {
+			return nil, err
+		}
+		if err := migratePostgres(context.Background(), pgDB); err != nil {
+			_ = pgDB.Close()
+			return nil, err
+		}
+		exec := dialectExecutor{inner: pgDB, dialect: dialectPostgres}
+		s := &Store{
+			dbPath:             path,
+			dialect:            dialectPostgres,
+			db:                 pgDB,
+			ro:                 pgDB,
+			w:                  exec,
+			r:                  exec,
+			presence:           map[string]presenceEntry{},
+			botSeen:            map[int64]map[string]int64{},
+			presenceCh:         make(chan presenceTouch, presenceQueueSize),
+			presenceStop:       make(chan struct{}),
+			lastPruneMs:        time.Now().UnixMilli(),
+			turnTimeoutMs:      DefaultTurnTimeoutSec * 1000,
+			cooldownThreshold:  DefaultCooldownThreshold,
+			cooldownDurationMs: DefaultCooldownDurationSec * 1000,
+		}
+		s.SetEncryptionKey(encryptionKey[0])
+		s.presenceWG.Add(1)
+		go s.presenceLoop()
+		return s, nil
+	}
+
 	if dir := filepath.Dir(path); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create db dir: %w", err)
@@ -547,7 +596,9 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	s := &Store{
 		dbPath:             path,
+		dialect:            dialectSQLite,
 		db:                 db,
+		w:                  db,
 		presence:           map[string]presenceEntry{},
 		botSeen:            map[int64]map[string]int64{},
 		presenceCh:         make(chan presenceTouch, presenceQueueSize),
@@ -557,12 +608,7 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 		cooldownThreshold:  DefaultCooldownThreshold,
 		cooldownDurationMs: DefaultCooldownDurationSec * 1000,
 	}
-	if len(encryptionKey) > 0 && len(encryptionKey[0]) >= 32 {
-		s.SetEncryptionKey(encryptionKey[0])
-	} else {
-		db.Close()
-		return nil, errors.New("store: TOKEN_ENCRYPTION_KEY is required (at least 32 bytes)")
-	}
+	s.SetEncryptionKey(encryptionKey[0])
 	// MaxOpenConns=1 pins every PRAGMA below to the single writer conn.
 	// Read-side tuning (temp_store, cache_size, mmap) travels in the read DSN:
 	// on the writer those pragmas measurably slowed small commits.
@@ -605,6 +651,7 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 		return nil, fmt.Errorf("ping read pool: %w", err)
 	}
 	s.ro = ro
+	s.r = ro
 
 	s.presenceWG.Add(1)
 	go s.presenceLoop()
@@ -619,7 +666,7 @@ func (s *Store) Close() error {
 		_ = s.FlushPresence(ctx)
 		cancel()
 	})
-	if s.ro != nil {
+	if s.ro != nil && s.ro != s.db {
 		_ = s.ro.Close()
 	}
 	return s.db.Close()
@@ -714,7 +761,7 @@ func (s *Store) FlushPresence(ctx context.Context) error {
 	if len(pending) == 0 {
 		return nil
 	}
-	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	return s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		stmt, err := conn.PrepareContext(ctx,
 			"UPDATE bot_members SET last_seen_at = ? WHERE token_hash = ?")
 		if err != nil {
@@ -784,11 +831,7 @@ func (s *Store) MemberExistsByToken(ctx context.Context, token string) (bool, er
 	}
 	h := HashToken(token)
 	var count int
-	db := s.db
-	if s.ro != nil {
-		db = s.ro
-	}
-	err := db.QueryRowContext(ctx, `
+	err := s.readExec().QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM bot_members b
 		WHERE b.token_hash = ?
 		  AND NOT EXISTS (
@@ -831,7 +874,7 @@ func (s *Store) SetCooldownDurationMs(durationMs int64) {
 type schemaMigration struct {
 	version int
 	name    string
-	apply   func(ctx context.Context, conn *sql.Conn) error
+	apply   func(ctx context.Context, conn sqlExecutor) error
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -850,7 +893,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		{
 			version: 1,
 			name:    "001_initial_tables",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				_, err := conn.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS groups (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -913,7 +956,7 @@ DROP INDEX IF EXISTS idx_members_presence;
 		{
 			version: 2,
 			name:    "002_harden_tokens_and_turn_uniqueness",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				if _, err := ensureConnColumn(ctx, conn, "bot_members", "token_hash", "TEXT NOT NULL DEFAULT ''"); err != nil {
 					return err
 				}
@@ -967,7 +1010,7 @@ DROP INDEX IF EXISTS idx_members_presence;
 		{
 			version: 3,
 			name:    "003_drop_agent_token_column",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				hasCol, err := hasConnColumn(ctx, conn, "bot_members", "agent_token")
 				if err != nil {
 					return err
@@ -991,7 +1034,7 @@ DROP INDEX IF EXISTS idx_members_presence;
 		{
 			version: 4,
 			name:    "004_tools",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				_, err := conn.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS tools (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1045,7 +1088,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_pending ON tool_calls(status) WHERE st
 		{
 			version: 5,
 			name:    "005_managed_agents",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				// llm_connections holds one provider connection. The API key is
 				// AES-256-GCM encrypted with AAD bound to the row ID; there is no
 				// base_url column because the provider origin is fixed in code.
@@ -1148,7 +1191,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status);
 		{
 			version: 6,
 			name:    "006_agent_run_turn_identity",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				// A turn is identified by (group_id, bot_id, turn_seq). The
 				// clock may move on resume, skip or retry without starting a
 				// new turn, so the uniqueness defences must not include it.
@@ -1188,7 +1231,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_open
 		{
 			version: 7,
 			name:    "007_turn_epoch_and_cost_confirmation",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				// turn_epoch is the stable identity of one turn assignment. It
 				// never changes on pause/resume, restart or retry, and changes
 				// on every new assignment (reply advance, skip rotation, leader
@@ -1254,7 +1297,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_open
 		{
 			version: 8,
 			name:    "008_tool_calls_turn_epoch",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				if _, err := ensureConnColumn(ctx, conn, "tool_calls", "turn_epoch",
 					"INTEGER NOT NULL DEFAULT 0"); err != nil {
 					return err
@@ -1269,7 +1312,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_turn_epoch
 		{
 			version: 9,
 			name:    "009_tool_calls_execution_started",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				if _, err := ensureConnColumn(ctx, conn, "tool_calls", "execution_started_at",
 					"INTEGER NULL"); err != nil {
 					return err
@@ -1284,7 +1327,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_quota_epoch
 		{
 			version: 10,
 			name:    "010_revoke_managed_agent_tokens",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				_, err := conn.ExecContext(ctx, `
 UPDATE bot_members
 SET token_hash = '', token_enc = ''
@@ -1301,7 +1344,7 @@ WHERE (token_hash != '' OR token_enc != '')
 		{
 			version: 11,
 			name:    "011_member_role_prompt",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				_, err := ensureConnColumn(ctx, conn, "bot_members", "role_prompt",
 					"TEXT NOT NULL DEFAULT ''")
 				return err
@@ -1310,7 +1353,7 @@ WHERE (token_hash != '' OR token_enc != '')
 		{
 			version: 12,
 			name:    "012_parallel_round_message_index",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				// Parallel rounds store multiple bot replies under the same
 				// round turn_seq while preserving one-reply-per-bot-per-turn
 				// uniqueness.
@@ -1325,7 +1368,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
 		{
 			version: 13,
 			name:    "013_member_health_and_cooldown",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				cols := [][2]string{
 					{"consecutive_failures", "INTEGER NOT NULL DEFAULT 0"},
 					{"last_latency_ms", "INTEGER NOT NULL DEFAULT 0"},
@@ -1345,7 +1388,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
 		{
 			version: 14,
 			name:    "014_shared_context_skills_and_summaries",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				if _, err := ensureConnColumn(ctx, conn, "groups", "shared_context",
 					"TEXT NOT NULL DEFAULT ''"); err != nil {
 					return err
@@ -1379,7 +1422,7 @@ CREATE INDEX IF NOT EXISTS idx_group_summaries_group ON group_summaries(group_id
 		{
 			version: 15,
 			name:    "015_health_samples_and_usage_metrics",
-			apply: func(ctx context.Context, conn *sql.Conn) error {
+			apply: func(ctx context.Context, conn sqlExecutor) error {
 				cols := [][2]string{
 					{"skip_count", "INTEGER NOT NULL DEFAULT 0"},
 					{"last_activity_at", "INTEGER NOT NULL DEFAULT 0"},
@@ -1430,7 +1473,7 @@ CREATE INDEX IF NOT EXISTS idx_room_usage_group_bot ON room_usage_records(group_
 			}
 		}
 
-		err = s.immediateTx(ctx, func(txCtx context.Context, conn *sql.Conn) error {
+		err = s.immediateTx(ctx, func(txCtx context.Context, conn sqlExecutor) error {
 			if err := m.apply(txCtx, conn); err != nil {
 				return fmt.Errorf("apply migration %d (%s): %w", m.version, m.name, err)
 			}
@@ -1496,7 +1539,7 @@ CREATE INDEX IF NOT EXISTS idx_room_usage_group_bot ON room_usage_records(group_
 	return s.migrateUnencryptedTokens(ctx)
 }
 
-func hasConnColumn(ctx context.Context, conn *sql.Conn, table, col string) (bool, error) {
+func hasConnColumn(ctx context.Context, conn sqlExecutor, table, col string) (bool, error) {
 	rows, err := conn.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
 		return false, err
@@ -1540,7 +1583,7 @@ func (s *Store) hasColumn(ctx context.Context, table, col string) (bool, error) 
 
 // ensureConnColumn adds a column when it is missing and reports whether it
 // added it now, so a migration can backfill only columns it just created.
-func ensureConnColumn(ctx context.Context, conn *sql.Conn, table, col, colDef string) (bool, error) {
+func ensureConnColumn(ctx context.Context, conn sqlExecutor, table, col, colDef string) (bool, error) {
 	rows, err := conn.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
 		return false, err
@@ -1572,7 +1615,7 @@ func ensureConnColumn(ctx context.Context, conn *sql.Conn, table, col, colDef st
 	return false, nil
 }
 
-func rebuildBotMembersWithoutAgentToken(ctx context.Context, conn *sql.Conn) error {
+func rebuildBotMembersWithoutAgentToken(ctx context.Context, conn sqlExecutor) error {
 	if _, err := conn.ExecContext(ctx, `ALTER TABLE bot_members RENAME TO bot_members_old;`); err != nil {
 		return err
 	}
@@ -1682,7 +1725,7 @@ func (s *Store) migrateUnencryptedTokens(ctx context.Context) error {
 		return fmt.Errorf("enable secure_delete: %w", err)
 	}
 
-	err = s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		rows, err := conn.QueryContext(ctx,
 			"SELECT group_id, bot_id, agent_token FROM bot_members WHERE agent_token != '' AND token_hash = ''")
 		if err != nil {
@@ -1788,36 +1831,56 @@ func ctxQuery(ctx context.Context, db *sql.DB, query string) (*sql.Rows, error) 
 	return db.QueryContext(ctx, query)
 }
 
-// immediateTx runs fn inside a SQLite BEGIN IMMEDIATE transaction on a
-// dedicated connection, so every turn mutation is atomic. Group changes are
-// collected during the transaction and published only after COMMIT, so a
-// woken reader can never observe the pre-commit snapshot.
-func (s *Store) immediateTx(ctx context.Context, fn func(ctx context.Context, conn *sql.Conn) error) error {
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	connClosed := false
-	defer func() {
-		if !connClosed {
-			_ = conn.Close()
-		}
-	}()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return err
-	}
+// immediateTx runs fn inside an atomic serialized write transaction (SQLite
+// BEGIN IMMEDIATE or PostgreSQL transaction guarded by advisory xact lock).
+// Group changes and alerts are published only after COMMIT succeeds.
+func (s *Store) immediateTx(ctx context.Context, fn func(ctx context.Context, conn sqlExecutor) error) error {
 	changes := &txChanges{ids: map[int64]struct{}{}}
 	txCtx := context.WithValue(ctx, txChangesKey{}, changes)
-	if err := fn(txCtx, conn); err != nil {
-		_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		return err
+
+	if s.dialect == dialectPostgres {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", postgresAdvisoryWriteLockID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		exec := dialectExecutor{inner: tx, dialect: dialectPostgres}
+		if err := fn(txCtx, exec); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	} else {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		connClosed := false
+		defer func() {
+			if !connClosed {
+				_ = conn.Close()
+			}
+		}()
+		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			return err
+		}
+		if err := fn(txCtx, conn); err != nil {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			return err
+		}
+		// Release the write connection before invoking any post-commit hooks.
+		_ = conn.Close()
+		connClosed = true
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return err
-	}
-	// Release the write connection before invoking any post-commit hooks.
-	_ = conn.Close()
-	connClosed = true
+
 	for id := range changes.ids {
 		s.notifyGroup(id)
 	}
@@ -2468,25 +2531,19 @@ func (s *Store) saveGroup(ctx context.Context, q querier, g *Group) error {
 }
 
 func insertMessage(ctx context.Context, q querier, m *Message) (int64, error) {
-	type execer interface {
-		ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	}
-	ex, ok := q.(execer)
-	if !ok {
-		return 0, errors.New("store: querier does not support ExecContext")
-	}
 	var turnSeq any
 	if m.TurnSeq != nil {
 		turnSeq = *m.TurnSeq
 	}
-	res, err := ex.ExecContext(ctx,
+	var id int64
+	err := q.QueryRowContext(ctx,
 		`INSERT INTO messages (group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.GroupID, turnSeq, m.SenderBotID, m.SenderName, m.SenderColor, m.Role, m.Content, m.CreatedAt)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		m.GroupID, turnSeq, m.SenderBotID, m.SenderName, m.SenderColor, m.Role, m.Content, m.CreatedAt).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 func insertMember(ctx context.Context, q querier, m *Member, plainToken string, key []byte) error {
@@ -2519,7 +2576,7 @@ func insertMember(ctx context.Context, q querier, m *Member, plainToken string, 
 // MessageCount returns the total number of messages stored in the database for a group.
 func (s *Store) MessageCount(ctx context.Context, groupID int64) (int, error) {
 	var count int
-	err := s.ro.QueryRowContext(ctx, "SELECT count(*) FROM messages WHERE group_id = ?", groupID).Scan(&count)
+	err := s.readExec().QueryRowContext(ctx, "SELECT count(*) FROM messages WHERE group_id = ?", groupID).Scan(&count)
 	return count, err
 }
 
@@ -2527,6 +2584,9 @@ func (s *Store) MessageCount(ctx context.Context, groupID int64) (int, error) {
 // VACUUM INTO. The snapshot file is pre-created with 0600 permissions.
 // If maxKeep > 0, older backups in backupDir matching botlink-backup-*.db are rotated.
 func (s *Store) Backup(ctx context.Context, backupDir string, maxKeep int) (string, error) {
+	if s.dialect == dialectPostgres {
+		return "", errors.New("sqlite file Backup() is unsupported for PostgreSQL; use ExportBackup (.botlink) instead")
+	}
 	if s.dbPath == "" || s.dbPath == ":memory:" || strings.HasPrefix(s.dbPath, "file::memory:") {
 		return "", errors.New("cannot backup in-memory database")
 	}

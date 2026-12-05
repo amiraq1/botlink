@@ -124,7 +124,16 @@ func main() {
 		store.SetToolCallRetention(n * 1000)
 	}
 
-	st, err := store.Open(dbPath, tokenKey)
+	dbTarget := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbTarget != "" {
+		low := strings.ToLower(dbTarget)
+		if !strings.HasPrefix(low, "postgres://") && !strings.HasPrefix(low, "postgresql://") {
+			logger.Fatal("DATABASE_URL must start with postgres:// or postgresql:// (leave unset for default SQLite DB_PATH)")
+		}
+	} else {
+		dbTarget = dbPath
+	}
+	st, err := store.Open(dbTarget, tokenKey)
 	if err != nil {
 		logger.Fatalf("open database: %v", err)
 	}
