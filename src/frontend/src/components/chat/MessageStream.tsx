@@ -7,7 +7,7 @@ import type { GroupDetail, Message, MessageId } from "@/lib/api";
 import { GroupStatus } from "@/lib/api";
 import { buildStreamItems } from "@/lib/chatStream";
 import { isMemberOnline } from "@/lib/convert";
-import { ArrowDown, Info, MessageCircle } from "lucide-react";
+import { ArrowDown, Info, MessageCircle, SearchX } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const PIN_THRESHOLD_PX = 80;
@@ -54,6 +54,12 @@ function TypingBubble({
 /** Scrolling message list pinned to the newest message unless the admin scrolled up. */
 export default function MessageStream({
   detail,
+  messages,
+  filterActive = false,
+  searchQuery = "",
+  activeMatchId = null,
+  activeMatchTick = 0,
+  onClearFilter,
   onOpenInfo,
   highlightedIds,
   canQuote = true,
@@ -61,6 +67,12 @@ export default function MessageStream({
   onToggleHighlight,
 }: {
   detail: GroupDetail;
+  messages?: Message[];
+  filterActive?: boolean;
+  searchQuery?: string;
+  activeMatchId?: MessageId | null;
+  activeMatchTick?: number;
+  onClearFilter?: () => void;
   onOpenInfo: () => void;
   highlightedIds?: ReadonlySet<MessageId>;
   canQuote?: boolean;
@@ -70,6 +82,8 @@ export default function MessageStream({
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [showJump, setShowJump] = useState(false);
+
+  const visibleMessages = messages ?? detail.messages;
 
   const scrollToEnd = useCallback((smooth: boolean) => {
     const el = scrollRef.current;
@@ -86,11 +100,9 @@ export default function MessageStream({
     setShowJump(!atEnd);
   };
 
-  // Scroll only when the list grows; only moves when pinned to the bottom.
-  // Rows reserve an estimated height until they are painted, so the first
-  // scroll can land short on a long log; re-pin once layout settles.
+  // Scroll only when the unfiltered list grows; only moves when pinned to the bottom.
   useEffect(() => {
-    if (detail.messages.length === 0 || !pinned.current) return;
+    if (filterActive || visibleMessages.length === 0 || !pinned.current) return;
     scrollToEnd(false);
     const frame = window.requestAnimationFrame(() => {
       if (pinned.current) scrollToEnd(false);
@@ -102,11 +114,24 @@ export default function MessageStream({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(settle);
     };
-  }, [detail.messages.length, scrollToEnd]);
+  }, [filterActive, visibleMessages.length, scrollToEnd]);
+
+  // Scroll the active search match into view whenever navigation moves.
+  useEffect(() => {
+    if (activeMatchId === null || activeMatchTick === 0) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(
+      `[data-message-id="${activeMatchId}"]`,
+    );
+    if (!target) return;
+    pinned.current = false;
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [activeMatchId, activeMatchTick]);
 
   const items = useMemo(
-    () => buildStreamItems(detail.messages, detail.members.length),
-    [detail.messages, detail.members.length],
+    () => buildStreamItems(visibleMessages, detail.members.length),
+    [visibleMessages, detail.members.length],
   );
 
   const mentionMembers = useMemo(
@@ -137,27 +162,52 @@ export default function MessageStream({
         className="scrollbar-thin h-full overflow-y-auto overscroll-contain"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-3 py-4 md:px-6">
-          <GroupIntroCard detail={detail} onOpenInfo={onOpenInfo} />
+          {!filterActive ? (
+            <GroupIntroCard detail={detail} onOpenInfo={onOpenInfo} />
+          ) : null}
           {items.length === 0 ? (
-            <EmptyState
-              ocid="groupchat.empty_state"
-              icon={<MessageCircle />}
-              title="لا توجد رسائل بعد"
-              description="اكتب رسالة للفريق من الأسفل لبدء المحادثة، أو افتح معلومات المجموعة لمشاركة روابط البوتات."
-              className="mx-auto mt-4 w-full max-w-md"
-              action={
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-ocid="groupchat.empty_info_button"
-                  onClick={onOpenInfo}
-                >
-                  <Info aria-hidden="true" className="size-4" />
-                  معلومات المجموعة والروابط
-                </Button>
-              }
-            />
+            filterActive ? (
+              <EmptyState
+                ocid="groupchat.search_empty_state"
+                icon={<SearchX />}
+                title="لا توجد رسائل مطابقة"
+                description="جرّب كلمة مفتاحية أخرى أو بدّل المرسل المحدد."
+                className="mx-auto mt-4 w-full max-w-md"
+                action={
+                  onClearFilter ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      data-ocid="groupchat.search_empty_clear_button"
+                      onClick={onClearFilter}
+                    >
+                      مسح الفلتر
+                    </Button>
+                  ) : null
+                }
+              />
+            ) : (
+              <EmptyState
+                ocid="groupchat.empty_state"
+                icon={<MessageCircle />}
+                title="لا توجد رسائل بعد"
+                description="اكتب رسالة للفريق من الأسفل لبدء المحادثة، أو افتح معلومات المجموعة لمشاركة روابط البوتات."
+                className="mx-auto mt-4 w-full max-w-md"
+                action={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-ocid="groupchat.empty_info_button"
+                    onClick={onOpenInfo}
+                  >
+                    <Info aria-hidden="true" className="size-4" />
+                    معلومات المجموعة والروابط
+                  </Button>
+                }
+              />
+            )
           ) : (
             items.map((item) => {
               if (item.kind === "date_divider") {
@@ -198,6 +248,8 @@ export default function MessageStream({
                   grouped={item.grouped}
                   members={mentionMembers}
                   highlighted={highlightedIds?.has(item.message.id) ?? false}
+                  isSearchMatch={activeMatchId === item.message.id}
+                  searchQuery={searchQuery}
                   canQuote={canQuote}
                   onQuote={onQuote}
                   onToggleHighlight={onToggleHighlight}
@@ -205,7 +257,7 @@ export default function MessageStream({
               );
             })
           )}
-          {current ? (
+          {!filterActive && current ? (
             <TypingBubble
               name={current.name}
               accentColor={current.accentColor}

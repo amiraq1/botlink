@@ -1,6 +1,7 @@
 import AddMemberForm from "@/components/chat/AddMemberForm";
 import {
   ControlsSection,
+  ExportSection,
   MaxTurnsSection,
   Section,
   TurnModeSection,
@@ -49,6 +50,7 @@ export default function GroupInfoSheet({
           <TurnModeSection group={group} />
           <ControlsSection controls={controls} />
           <MaxTurnsSection group={group} />
+          <ExportSection detail={detail} />
           <Section title="إضافة عضو جديد">
             <AddMemberForm
               groupId={group.id}

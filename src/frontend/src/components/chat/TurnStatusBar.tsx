@@ -1,24 +1,30 @@
+import BotAvatar from "@/components/chat/BotAvatar";
 import type { GroupControls } from "@/components/chat/useGroupControls";
 import { Badge } from "@/components/ui/badge";
 import { useSkipTurn } from "@/hooks/useAdminQueries";
-import { type GroupDetail, GroupStatus } from "@/lib/api";
+import { type GroupDetail, GroupStatus, TurnMode } from "@/lib/api";
+import { formatElapsedTimer, resolveNextSpeaker } from "@/lib/chatOps";
 import {
   accentClass,
   clampTurn,
   formatNumberAr,
   groupStatusLabelAr,
   groupStatusTone,
+  isMemberOnline,
   turnModeLabelAr,
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import {
   CheckCircle2,
+  Clock,
   Hourglass,
+  Pause,
   PauseCircle,
+  Play,
   Power,
   SkipForward,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 const STATUS_BADGE_TONE = {
   live: "success",
@@ -57,13 +63,13 @@ function StatusRow({
   return (
     <output
       data-ocid={ocid}
-      className="mx-auto flex min-h-11 w-full max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5 text-sm md:px-6"
+      className="mx-auto flex min-h-11 w-full max-w-3xl flex-col gap-1.5 px-3 py-1.5 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-x-3 md:px-6"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2 sm:flex-1">
         {icon}
-        <div className="min-w-0 truncate">{children}</div>
+        <div className="min-w-0 flex-1">{children}</div>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
         {meta}
         {action}
       </div>
@@ -71,7 +77,10 @@ function StatusRow({
   );
 }
 
-/** Live status strip above the composer: turn n/max, active speaker, mode and status badge. */
+const QUICK_BTN =
+  "inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary/70 px-2.5 text-xs font-medium text-foreground-secondary transition-colors duration-fast hover:border-border-strong hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-45";
+
+/** Live status strip above the composer: speaker avatar + timer, next-in-queue, and quick controls. */
 export default function TurnStatusBar({
   detail,
   controls,
@@ -80,10 +89,37 @@ export default function TurnStatusBar({
   controls: GroupControls;
 }) {
   const skip = useSkipTurn();
+  const skipLockRef = useRef(false);
   const { group, members } = detail;
   const current = members.find((m) => m.botId === group.currentTurnBotId);
   const turn = clampTurn(group.turnSeq, group.maxTurns);
   const badgeTone = STATUS_BADGE_TONE[groupStatusTone(group.status)];
+  const nextSpeaker = resolveNextSpeaker(group, members);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const timerActive =
+    group.status === GroupStatus.running && group.turnStartedAt > 0;
+
+  useEffect(() => {
+    if (!timerActive) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timerActive]);
+
+  const elapsed = timerActive
+    ? formatElapsedTimer(group.turnStartedAt, nowMs)
+    : "";
+
+  const handleSkip = () => {
+    if (skipLockRef.current || skip.isPending || controls.busy) return;
+    skipLockRef.current = true;
+    skip.mutate(group.id, {
+      onSettled: () => {
+        skipLockRef.current = false;
+      },
+    });
+  };
 
   const meta = (
     <div className="flex items-center gap-1.5 text-2xs">
@@ -111,8 +147,55 @@ export default function TurnStatusBar({
     </div>
   );
 
+  const pauseQuickButton = controls.canPause ? (
+    <button
+      type="button"
+      data-ocid="groupchat.status_pause_button"
+      onClick={controls.pause}
+      disabled={controls.busy || skip.isPending}
+      aria-label="إيقاف مؤقت"
+      className={QUICK_BTN}
+    >
+      <Pause aria-hidden="true" className="size-3.5" />
+      <span className="hidden sm:inline">إيقاف مؤقت</span>
+    </button>
+  ) : null;
+
   switch (group.status) {
-    case GroupStatus.running:
+    case GroupStatus.running: {
+      const nextLabel =
+        turn >= group.maxTurns ? (
+          <span
+            data-ocid="groupchat.next_speaker"
+            className="text-2xs text-muted-foreground"
+          >
+            الدور الأخير
+          </span>
+        ) : nextSpeaker ? (
+          <span
+            data-ocid="groupchat.next_speaker"
+            className={cn(
+              accentClass(
+                nextSpeaker.member.accentColor,
+                nextSpeaker.member.name,
+              ),
+              "inline-flex items-center gap-1 text-2xs text-muted-foreground",
+            )}
+          >
+            <span>التالي:</span>
+            <span className="font-semibold text-bot">
+              <bdi>{nextSpeaker.member.name}</bdi>
+            </span>
+          </span>
+        ) : group.turnMode === TurnMode.leader_round ? (
+          <span
+            data-ocid="groupchat.next_speaker"
+            className="text-2xs text-muted-foreground"
+          >
+            التالي: بانتظار القائد
+          </span>
+        ) : null;
+
       return (
         <div
           className="admin-statusbar shrink-0"
@@ -122,49 +205,84 @@ export default function TurnStatusBar({
             ocid="groupchat.turn_status"
             meta={meta}
             icon={
-              <span
-                aria-hidden="true"
-                className="size-2 shrink-0 animate-pulse rounded-full bg-success motion-reduce:animate-none"
-              />
+              current ? (
+                <BotAvatar
+                  name={current.name}
+                  accentColor={current.accentColor}
+                  size="sm"
+                  state={isMemberOnline(current) ? "live" : "idle"}
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="size-2 shrink-0 animate-pulse rounded-full bg-success motion-reduce:animate-none"
+                />
+              )
             }
             action={
-              current ? (
-                <button
-                  type="button"
-                  data-ocid="groupchat.skip_turn_button"
-                  onClick={() => skip.mutate(group.id)}
-                  disabled={skip.isPending}
-                  className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-                >
-                  <SkipForward
-                    aria-hidden="true"
-                    className="size-3.5 rtl:-scale-x-100"
-                  />
-                  تخطي الدور
-                </button>
-              ) : null
+              <div className="flex items-center gap-1.5">
+                {current ? (
+                  <button
+                    type="button"
+                    data-ocid="groupchat.skip_turn_button"
+                    onClick={handleSkip}
+                    disabled={skip.isPending || controls.busy}
+                    className={QUICK_BTN}
+                  >
+                    <SkipForward
+                      aria-hidden="true"
+                      className="size-3.5 rtl:-scale-x-100"
+                    />
+                    تخطي الدور
+                  </button>
+                ) : null}
+                {pauseQuickButton}
+              </div>
             }
           >
-            {current ? (
-              <span
-                className={cn(
-                  accentClass(current.accentColor, current.name),
-                  "inline-flex items-center gap-1.5",
-                )}
-              >
-                <span className="font-bold text-bot">
-                  <bdi>{current.name}</bdi>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              {current ? (
+                <span
+                  className={cn(
+                    accentClass(current.accentColor, current.name),
+                    "inline-flex items-center gap-1.5",
+                  )}
+                >
+                  <span className="font-bold text-bot">
+                    <bdi>{current.name}</bdi>
+                  </span>
+                  <span className="text-muted-foreground">يكتب الآن...</span>
+                  <span className="text-bot">
+                    <TypingDots />
+                  </span>
                 </span>
-                <span className="text-muted-foreground">يكتب الآن...</span>
-                <span className="text-bot">
-                  <TypingDots />
+              ) : (
+                <span className="text-muted-foreground">
+                  جارٍ اختيار الدور التالي...
                 </span>
-              </span>
-            ) : (
-              <span className="text-muted-foreground">
-                جارٍ اختيار الدور التالي...
-              </span>
-            )}
+              )}
+              {elapsed ? (
+                <span
+                  data-ocid="groupchat.turn_timer"
+                  className="inline-flex items-center gap-1 font-mono text-2xs text-foreground-secondary tabular"
+                  title="مدة الانتظار منذ بدء الدور"
+                >
+                  <Clock
+                    aria-hidden="true"
+                    className="size-3 text-muted-foreground"
+                  />
+                  <span dir="ltr">{elapsed}</span>
+                </span>
+              ) : null}
+              {nextLabel ? (
+                <>
+                  <span aria-hidden="true" className="text-border-strong">
+                    ·
+                  </span>
+                  {nextLabel}
+                </>
+              ) : null}
+            </div>
           </StatusRow>
           {skip.isError ? (
             <p
@@ -177,6 +295,7 @@ export default function TurnStatusBar({
           ) : null}
         </div>
       );
+    }
     case GroupStatus.waiting_for_leader:
       return (
         <div
@@ -192,6 +311,7 @@ export default function TurnStatusBar({
                 className="size-4 shrink-0 text-warning"
               />
             }
+            action={pauseQuickButton}
           >
             <span className="text-muted-foreground">
               بانتظار توجيهك للمجموعة...
@@ -220,8 +340,9 @@ export default function TurnStatusBar({
                 data-ocid="groupchat.status_resume_button"
                 onClick={controls.resume}
                 disabled={controls.busy}
-                className="inline-flex min-h-9 shrink-0 items-center rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+                className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50"
               >
+                <Play aria-hidden="true" className="size-3.5" />
                 استئناف
               </button>
             }
