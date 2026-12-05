@@ -1,5 +1,5 @@
 import { Badge } from "@/components/ui/badge";
-import { type GroupSummary, TurnMode } from "@/lib/api";
+import { GroupStatus, type GroupSummary, TurnMode } from "@/lib/api";
 import {
   type StatusTone,
   clampTurn,
@@ -11,7 +11,18 @@ import {
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, AtSign, Repeat, Users } from "lucide-react";
+import {
+  Activity,
+  ArrowLeft,
+  AtSign,
+  Bot,
+  CheckCircle2,
+  Clock,
+  OctagonX,
+  Pause,
+  Repeat,
+  Users,
+} from "lucide-react";
 
 const TONE: Record<
   StatusTone,
@@ -29,6 +40,60 @@ const BAR: Record<StatusTone, string> = {
   paused: "bg-primary",
   ended: "bg-muted-foreground/60",
 };
+
+const AVATAR_SLOTS = [1, 2, 3, 4, 5] as const;
+
+function StatusIcon({ status }: { status: GroupStatus }) {
+  switch (status) {
+    case GroupStatus.running:
+      return <Activity aria-hidden="true" className="size-3 shrink-0" />;
+    case GroupStatus.waiting_for_leader:
+      return <Clock aria-hidden="true" className="size-3 shrink-0" />;
+    case GroupStatus.paused:
+      return <Pause aria-hidden="true" className="size-3 shrink-0" />;
+    case GroupStatus.completed:
+      return <CheckCircle2 aria-hidden="true" className="size-3 shrink-0" />;
+    case GroupStatus.stopped:
+      return <OctagonX aria-hidden="true" className="size-3 shrink-0" />;
+  }
+}
+
+/** Stacked bot avatar rings derived solely from GroupSummary.memberCount (--bot-1..10 by index mod 10). */
+function MemberAvatarStack({ memberCount }: { memberCount: number }) {
+  const count = Math.max(0, Math.floor(memberCount));
+  const visible = Math.min(count, AVATAR_SLOTS.length);
+  const extra = Math.max(0, count - visible);
+  if (count === 0) return null;
+
+  return (
+    <div
+      aria-hidden="true"
+      className="flex shrink-0 items-center -space-x-2 rtl:space-x-reverse"
+    >
+      {AVATAR_SLOTS.slice(0, visible).map((slot) => (
+        <span
+          key={slot}
+          className={cn(
+            `accent-${((slot - 1) % 10) + 1}`,
+            "flex size-7 items-center justify-center rounded-full border border-bot/60 bg-card text-bot ring-2 ring-card",
+          )}
+        >
+          <span className="flex size-full items-center justify-center rounded-full bg-bot-soft">
+            <Bot className="size-3.5" />
+          </span>
+        </span>
+      ))}
+      {extra > 0 ? (
+        <span
+          dir="ltr"
+          className="flex size-7 items-center justify-center rounded-full border border-border bg-elevated font-mono text-2xs font-bold text-foreground-secondary ring-2 ring-card tabular"
+        >
+          +{formatNumberAr(extra)}
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
 export default function GroupCard({
   group,
@@ -56,29 +121,32 @@ export default function GroupCard({
       )}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-baseline gap-2">
-            <h3 className="min-w-0 truncate font-display text-base font-bold leading-snug text-foreground">
-              <Link
-                to="/admin/g/$id"
-                params={{ id: group.id.toString() }}
-                data-ocid={`${ocid}.open_link`}
-                className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <MemberAvatarStack memberCount={group.memberCount} />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-baseline gap-2">
+              <h3 className="min-w-0 truncate font-display text-base font-bold leading-snug text-foreground">
+                <Link
+                  to="/admin/g/$id"
+                  params={{ id: group.id.toString() }}
+                  data-ocid={`${ocid}.open_link`}
+                  className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+                >
+                  {group.name}
+                </Link>
+              </h3>
+              <span
+                data-ocid={`${ocid}.id_tag`}
+                dir="ltr"
+                className="shrink-0 font-mono text-2xs text-muted-foreground tabular"
               >
-                {group.name}
-              </Link>
-            </h3>
-            <span
-              data-ocid={`${ocid}.id_tag`}
-              dir="ltr"
-              className="shrink-0 font-mono text-2xs text-muted-foreground tabular"
-            >
-              #{formatNumberAr(group.id)}
-            </span>
+                #{formatNumberAr(group.id)}
+              </span>
+            </div>
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {group.topic || group.description || "بدون موضوع"}
+            </p>
           </div>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            {group.topic || group.description || "بدون موضوع"}
-          </p>
         </div>
         <Badge
           data-ocid={`${ocid}.status_badge`}
@@ -86,6 +154,7 @@ export default function GroupCard({
           dot
           pulse={meta.pulse}
         >
+          <StatusIcon status={group.status} />
           {groupStatusLabelAr(group.status)}
         </Badge>
       </div>
@@ -145,7 +214,7 @@ export default function GroupCard({
 
       <div className="mt-auto flex items-center justify-between gap-3 border-t border-border-subtle pt-3">
         <span className="text-2xs text-muted-foreground">
-          آخر نشاط {formatListTimeAr(group.updatedAt)}
+          آخر نشاط {formatListTimeAr(group.updatedAt || group.createdAt)}
         </span>
         <span
           data-ocid={`${ocid}.open_button`}

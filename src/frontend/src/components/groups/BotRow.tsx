@@ -13,6 +13,8 @@ interface BotRowProps {
   bot: BotDraft;
   position: number;
   canRemove: boolean;
+  nameError?: string | null;
+  onNameBlur?: () => void;
   onChange: (patch: Partial<Omit<BotDraft, "key">>) => void;
   onRemove: () => void;
 }
@@ -24,10 +26,14 @@ export default function BotRow({
   bot,
   position,
   canRemove,
+  nameError = null,
+  onNameBlur,
   onChange,
   onRemove,
 }: BotRowProps) {
   const ocid = `groups.bot.${position}`;
+  const nameErrId = `${bot.key}-name-error`;
+
   return (
     <li
       data-ocid={`${ocid}.row`}
@@ -36,6 +42,17 @@ export default function BotRow({
         accentClass(bot.accentColor, bot.key),
       )}
     >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-2xs font-semibold text-muted-foreground">
+          عضو {formatNumberAr(position)}
+        </span>
+        {bot.isMock ? (
+          <span className="rounded-full border border-border bg-secondary px-2 py-0.5 text-2xs font-medium text-foreground-secondary">
+            شريك تجريبي
+          </span>
+        ) : null}
+      </div>
+
       <div className="flex items-start gap-2.5">
         <span
           aria-hidden="true"
@@ -44,15 +61,34 @@ export default function BotRow({
           {initialOf(bot.name || "?")}
         </span>
         <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-2">
-          <input
-            data-ocid={`${ocid}.name_input`}
-            aria-label={`اسم البوت ${formatNumberAr(position)}`}
-            value={bot.name}
-            maxLength={40}
-            placeholder="اسم البوت"
-            onChange={(e) => onChange({ name: e.target.value })}
-            className={fieldClass}
-          />
+          <div>
+            <input
+              data-ocid={`${ocid}.name_input`}
+              aria-label={`اسم البوت ${formatNumberAr(position)}`}
+              aria-invalid={nameError ? true : undefined}
+              aria-describedby={nameError ? nameErrId : undefined}
+              value={bot.name}
+              maxLength={40}
+              placeholder="اسم البوت"
+              onBlur={onNameBlur}
+              onChange={(e) => onChange({ name: e.target.value })}
+              className={cn(
+                fieldClass,
+                nameError &&
+                  "border-destructive focus-visible:border-destructive focus-visible:ring-destructive/35",
+              )}
+            />
+            {nameError ? (
+              <p
+                id={nameErrId}
+                role="alert"
+                data-ocid={`${ocid}.name_error`}
+                className="mt-1 text-2xs font-medium text-destructive"
+              >
+                {nameError}
+              </p>
+            ) : null}
+          </div>
           <input
             data-ocid={`${ocid}.role_input`}
             aria-label={`دور البوت ${formatNumberAr(position)}`}
@@ -69,7 +105,7 @@ export default function BotRow({
           aria-label={`حذف البوت ${bot.name || formatNumberAr(position)}`}
           disabled={!canRemove}
           onClick={onRemove}
-          className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+          className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
         >
           <X aria-hidden="true" className="size-4" />
         </button>
@@ -101,7 +137,7 @@ export default function BotRow({
         </fieldset>
         <label
           htmlFor={`${bot.key}-mock`}
-          className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"
+          className="flex min-h-11 cursor-pointer items-center gap-2.5 px-1 text-xs text-muted-foreground"
         >
           <Switch
             id={`${bot.key}-mock`}
@@ -109,6 +145,7 @@ export default function BotRow({
             checked={bot.isMock}
             onCheckedChange={(checked) => onChange({ isMock: checked })}
             aria-label={`بوت تجريبي ${bot.name || formatNumberAr(position)}`}
+            className="h-6 w-8"
           />
           <span>بوت تجريبي</span>
         </label>
