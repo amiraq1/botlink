@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -123,6 +125,128 @@ func hasMember(ms []Member, botID *string) bool {
 		}
 	}
 	return false
+}
+
+// botHoldsTurn reports whether botID is currently allowed to act in g's turn.
+// In parallel mode every member still listed in TurnQueue holds the active
+// round concurrently; in sequential modes only CurrentTurnBotID holds it.
+func botHoldsTurn(g *Group, botID string) bool {
+	if g == nil || g.Status != "running" {
+		return false
+	}
+	if g.TurnMode == "parallel" {
+		for _, id := range g.TurnQueue {
+			if id == botID {
+				return true
+			}
+		}
+		return false
+	}
+	return g.CurrentTurnBotID != nil && *g.CurrentTurnBotID == botID
+}
+
+// parallelParticipants returns all members eligible to reply in a parallel
+// round in sorted bot_id order (external/mock members plus enabled managed bots).
+func parallelParticipants(ms []Member) []string {
+	out := make([]string, 0, len(ms))
+	for _, m := range ms {
+		if m.IsManaged && !m.ManagedEnabled {
+			continue
+		}
+		out = append(out, m.BotID)
+	}
+	return out
+}
+
+func filterQueueByAllowed(queue []string, allowed []string) []string {
+	set := make(map[string]struct{}, len(allowed))
+	for _, id := range allowed {
+		set[id] = struct{}{}
+	}
+	out := make([]string, 0, len(queue))
+	for _, id := range queue {
+		if _, ok := set[id]; ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func removeFromQueue(queue []string, botID string) []string {
+	out := make([]string, 0, len(queue))
+	for _, id := range queue {
+		if id != botID {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func syncParallelCurrentTurn(g *Group) {
+	if len(g.TurnQueue) > 0 {
+		v := g.TurnQueue[0]
+		g.CurrentTurnBotID = &v
+		return
+	}
+	g.CurrentTurnBotID = nil
+}
+
+func advanceParallelRound(g *Group, ms []Member, newSeq, nowMs int64) {
+	g.TurnEpoch++
+	if newSeq > g.MaxTurns {
+		g.Status = "completed"
+		g.TurnSeq = newSeq
+		g.CurrentTurnBotID = nil
+		g.TurnQueue = []string{}
+		g.TurnStartedAt = nowMs
+		g.UpdatedAt = nowMs
+		return
+	}
+	participants := parallelParticipants(ms)
+	if len(participants) == 0 {
+		g.Status = "paused"
+		g.TurnSeq = newSeq
+		g.CurrentTurnBotID = nil
+		g.TurnQueue = []string{}
+		g.TurnStartedAt = nowMs
+		g.UpdatedAt = nowMs
+		return
+	}
+	g.Status = "running"
+	g.TurnSeq = newSeq
+	g.TurnQueue = participants
+	syncParallelCurrentTurn(g)
+	g.TurnStartedAt = nowMs
+	g.UpdatedAt = nowMs
+}
+
+func hasRoundRepliesTx(ctx context.Context, q querier, groupID, turnSeq int64) (bool, error) {
+	var count int
+	if err := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM messages
+		 WHERE group_id = ? AND turn_seq = ? AND role = 'bot' AND sender_bot_id != 'system'`,
+		groupID, turnSeq).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// advanceGroupAfterBotReplyTx updates turn/round state and cancels superseded
+// pending tool calls after botID submits a reply (real, managed, or mock).
+func advanceGroupAfterBotReplyTx(ctx context.Context, conn *sql.Conn, g *Group, ms []Member, botID, content string, nowMs int64) error {
+	g.SkipStreak = 0
+	if g.TurnMode == "parallel" {
+		g.TurnQueue = removeFromQueue(g.TurnQueue, botID)
+		if len(g.TurnQueue) > 0 {
+			syncParallelCurrentTurn(g)
+			g.UpdatedAt = nowMs
+			return cancelPendingToolCallsForBotTx(ctx, conn, g.ID, botID, nowMs)
+		}
+		advanceParallelRound(g, ms, g.TurnSeq+1, nowMs)
+		return cancelPendingToolCallsTx(ctx, conn, g.ID, nowMs)
+	}
+	advanceAfterReplyWithContent(g, ms, content, nowMs)
+	return cancelPendingToolCallsTx(ctx, conn, g.ID, nowMs)
 }
 
 // nextReviewSpeaker advances sequentially in sorted member order (Writer -> Reviewer -> Approver -> Writer...).
@@ -272,7 +396,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 	if len(in.Members) < 2 || len(in.Members) > 10 {
 		return 0, wrapErr(ErrValidation, "A group needs between 2 and 10 members")
 	}
-	if in.TurnMode != "auto_round_robin" && in.TurnMode != "leader_round" && in.TurnMode != "review" {
+	if in.TurnMode != "auto_round_robin" && in.TurnMode != "leader_round" && in.TurnMode != "review" && in.TurnMode != "parallel" {
 		return 0, wrapErr(ErrValidation, "unknown turn mode")
 	}
 	tokens := make([]string, len(in.Members))
@@ -308,10 +432,22 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		}
 		status := "running"
 		var current *string
-		if in.TurnMode == "auto_round_robin" || in.TurnMode == "review" {
+		initialQueue := "[]"
+		switch in.TurnMode {
+		case "auto_round_robin", "review":
 			v := "bot_1"
 			current = &v
-		} else {
+		case "parallel":
+			v := "bot_1"
+			current = &v
+			ids := make([]string, len(in.Members))
+			for i := range in.Members {
+				ids[i] = "bot_" + strconv.Itoa(i+1)
+			}
+			if raw, err := json.Marshal(ids); err == nil {
+				initialQueue = string(raw)
+			}
+		default:
 			status = "waiting_for_leader"
 		}
 		epoch := int64(0)
@@ -321,9 +457,9 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		res, err := conn.ExecContext(ctx,
 			`INSERT INTO groups (name, description, topic, status, turn_mode, max_turns, turn_seq, turn_epoch,
 			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, '[]', ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
 			name, desc, capText(trimText(Sanitize(in.Topic)), 500), status, in.TurnMode, maxTurns,
-			epoch, current, mockDelay, nowMs, nowMs, nowMs)
+			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs)
 		if err != nil {
 			return err
 		}
@@ -380,15 +516,31 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 	return out, nil
 }
 
-// mockDue reports whether the current speaker is a mock whose delay elapsed,
+// mockDue reports whether any active mock speaker's delay elapsed,
 // using already-loaded rows so pollers need no extra queries for the check.
 func mockDue(g *Group, ms []Member, nowMs int64) bool {
-	if g.Status != "running" || g.CurrentTurnBotID == nil {
+	if g.Status != "running" {
+		return false
+	}
+	if nowMs-g.TurnStartedAt < g.MockDelaySec*1000 {
+		return false
+	}
+	if g.TurnMode == "parallel" {
+		for _, id := range g.TurnQueue {
+			for _, m := range ms {
+				if m.BotID == id && m.IsMock {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if g.CurrentTurnBotID == nil {
 		return false
 	}
 	for _, m := range ms {
 		if m.BotID == *g.CurrentTurnBotID {
-			return m.IsMock && nowMs-g.TurnStartedAt >= g.MockDelaySec*1000
+			return m.IsMock
 		}
 	}
 	return false
@@ -543,6 +695,18 @@ func (s *Store) SkipCurrentTurn(ctx context.Context, groupID int64, nowMs int64)
 		if err != nil {
 			return err
 		}
+		if g.TurnMode == "parallel" {
+			hasReplies, err := hasRoundRepliesTx(ctx, conn, groupID, g.TurnSeq)
+			if err != nil {
+				return err
+			}
+			nextSeq := g.TurnSeq
+			if hasReplies {
+				nextSeq++
+			}
+			advanceParallelRound(g, ms, nextSeq, nowMs)
+			return s.saveGroup(ctx, conn, g)
+		}
 		advanceAfterSkip(g, ms, nowMs)
 		return s.saveGroup(ctx, conn, g)
 	})
@@ -617,6 +781,20 @@ func (s *Store) ResumeGroup(ctx context.Context, groupID int64, nowMs int64) err
 			g.CurrentTurnBotID = current
 			g.TurnQueue = []string{}
 			g.TurnStartedAt = nowMs
+		case "parallel":
+			active := parallelParticipants(ms)
+			filtered := filterQueueByAllowed(g.TurnQueue, active)
+			if len(filtered) == 0 {
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
+				advanceParallelRound(g, ms, g.TurnSeq, nowMs)
+				return s.saveGroup(ctx, conn, g)
+			}
+			g.Status = "running"
+			g.TurnQueue = filtered
+			syncParallelCurrentTurn(g)
+			g.TurnStartedAt = nowMs
 		case "leader_round":
 			if hasMember(ms, g.CurrentTurnBotID) {
 				g.Status = "running"
@@ -667,7 +845,7 @@ func (s *Store) StopGroup(ctx context.Context, groupID int64, nowMs int64) error
 }
 
 func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, nowMs int64) error {
-	if mode != "auto_round_robin" && mode != "leader_round" && mode != "review" {
+	if mode != "auto_round_robin" && mode != "leader_round" && mode != "review" && mode != "parallel" {
 		return wrapErr(ErrValidation, "unknown turn mode")
 	}
 	return s.immediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
@@ -682,10 +860,44 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 		if err != nil {
 			return err
 		}
+		wasParallel := g.TurnMode == "parallel"
 		switch mode {
+		case "parallel":
+			if err := cancelAgentRunsTx(ctx, conn, groupID, "cancelled",
+				"cancelled because turn mode changed to parallel", nowMs); err != nil {
+				return err
+			}
+			if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+				return err
+			}
+			g.TurnMode = mode
+			if g.Status == "running" || g.Status == "waiting_for_leader" {
+				advanceParallelRound(g, ms, g.TurnSeq, nowMs)
+				return s.saveGroup(ctx, conn, g)
+			}
+			if g.Status == "paused" {
+				g.TurnQueue = parallelParticipants(ms)
+				syncParallelCurrentTurn(g)
+			} else {
+				g.TurnQueue = []string{}
+				g.CurrentTurnBotID = nil
+			}
 		case "leader_round":
 			// The current speaker (if any) finishes, then the group waits for the leader.
-			if g.Status == "running" && !hasMember(ms, g.CurrentTurnBotID) {
+			if wasParallel {
+				if err := cancelAgentRunsTx(ctx, conn, groupID, "cancelled",
+					"cancelled because turn mode changed", nowMs); err != nil {
+					return err
+				}
+				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+					return err
+				}
+				if g.Status == "running" {
+					g.Status = "waiting_for_leader"
+				}
+				g.CurrentTurnBotID = nil
+				g.TurnEpoch++
+			} else if g.Status == "running" && !hasMember(ms, g.CurrentTurnBotID) {
 				if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
 					return err
 				}
@@ -697,7 +909,13 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 			switch g.Status {
 			case "running":
 				current := g.CurrentTurnBotID
-				if !hasMember(ms, current) {
+				if wasParallel || !hasMember(ms, current) {
+					if wasParallel {
+						if err := cancelAgentRunsTx(ctx, conn, groupID, "cancelled",
+							"cancelled because turn mode changed", nowMs); err != nil {
+							return err
+						}
+					}
 					if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
 						return err
 					}
@@ -707,6 +925,7 @@ func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, now
 						current = nextAutoSpeaker(ms, nil, nowMs)
 					}
 					g.TurnEpoch++
+					g.TurnStartedAt = nowMs
 				}
 				g.TurnMode = mode
 				g.CurrentTurnBotID = current
@@ -863,6 +1082,20 @@ func (s *Store) removeMemberTx(ctx context.Context, conn *sql.Conn, groupID int6
 	}
 	if err := cancelPendingToolCallsForBotTx(ctx, conn, groupID, botID, nowMs); err != nil {
 		return err
+	}
+	if g.TurnMode == "parallel" {
+		g.TurnQueue = queue
+		if g.Status == "running" {
+			if len(queue) == 0 {
+				advanceParallelRound(g, remaining, g.TurnSeq+1, nowMs)
+				return s.saveGroup(ctx, conn, g)
+			}
+			syncParallelCurrentTurn(g)
+		} else {
+			syncParallelCurrentTurn(g)
+		}
+		g.UpdatedAt = nowMs
+		return s.saveGroup(ctx, conn, g)
 	}
 	heldTurn := g.CurrentTurnBotID != nil && *g.CurrentTurnBotID == botID
 	if !heldTurn {
@@ -1027,21 +1260,21 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 	if onlineNames == nil {
 		onlineNames = []string{}
 	}
-	// Last 15, oldest first.
-	msgs, err := loadMessagesPage(ctx, s.ro, m.GroupID, 0, 0, 15)
+	// Last 15 visible to this bot, oldest first.
+	msgs, err := loadVisibleMessagesPageForBot(ctx, s.ro, g, m.BotID, 15)
 	if err != nil {
 		return nil, err
 	}
-	yourTurn := g.Status == "running" && g.CurrentTurnBotID != nil && *g.CurrentTurnBotID == m.BotID
+	yourTurn := botHoldsTurn(g, m.BotID)
 	memberTools, err := s.GetToolsForMember(ctx, m.GroupID, m.BotID)
 	if err != nil {
 		return nil, err
 	}
 	return &RoomState{
 		Status: g.Status, BotID: m.BotID, BotName: m.Name, RoleTitle: m.RoleTitle,
-		RolePrompt: m.RolePrompt, GroupName: g.Name, OnlineNames: onlineNames, TurnSeq: g.TurnSeq,
-		MaxTurns: g.MaxTurns, Topic: g.Topic, IsYourTurn: yourTurn, Messages: msgs,
-		Tools: memberTools,
+		RolePrompt: m.RolePrompt, GroupName: g.Name, TurnMode: g.TurnMode,
+		OnlineNames: onlineNames, TurnSeq: g.TurnSeq, MaxTurns: g.MaxTurns,
+		Topic: g.Topic, IsYourTurn: yourTurn, Messages: msgs, Tools: memberTools,
 	}, nil
 }
 
@@ -1065,7 +1298,7 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 		if m.IsMock || g.Status != "running" {
 			return nil
 		}
-		if g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != m.BotID {
+		if !botHoldsTurn(g, m.BotID) {
 			return nil
 		}
 		if g.TurnSeq != expectedTurnSeq {
@@ -1087,9 +1320,7 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 		if err != nil {
 			return err
 		}
-		g.SkipStreak = 0
-		advanceAfterReplyWithContent(g, ms, content, nowMs)
-		if err := cancelPendingToolCallsTx(ctx, conn, m.GroupID, nowMs); err != nil {
+		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content, nowMs); err != nil {
 			return err
 		}
 		if err := s.saveGroup(ctx, conn, g); err != nil {

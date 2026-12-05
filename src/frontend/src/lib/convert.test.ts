@@ -162,9 +162,11 @@ test("resolveMemberRoomAccess enforces authoritative isManaged and safe loading/
   );
 });
 
-test("turnModeLabelAr and turnModeHintAr cover review mode", () => {
+test("turnModeLabelAr and turnModeHintAr cover review and parallel modes", () => {
   assert.equal(turnModeLabelAr(TurnMode.auto_round_robin), "دور تلقائي");
   assert.equal(turnModeLabelAr(TurnMode.leader_round), "جولة القائد");
   assert.equal(turnModeLabelAr(TurnMode.review), "تدفق المراجعة");
+  assert.equal(turnModeLabelAr(TurnMode.parallel), "التوازي (Parallel)");
   assert.ok(turnModeHintAr(TurnMode.review).includes("مراجع"));
+  assert.ok(turnModeHintAr(TurnMode.parallel).includes("بالتوازي"));
 });

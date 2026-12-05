@@ -1,4 +1,4 @@
-import { type Message, MessageRole } from "@/lib/api";
+import { type Message, MessageRole, TurnMode } from "@/lib/api";
 import { dayKey, formatDayDividerAr, formatNumberAr } from "@/lib/convert";
 import { isLongGap } from "@/lib/messageGap";
 
@@ -152,9 +152,11 @@ export function formatQuoteForComposer(
 export function buildStreamItems(
   messages: readonly Message[],
   memberCount: number,
+  turnMode?: TurnMode,
 ): StreamItem[] {
   const items: StreamItem[] = [];
   const step = Math.max(1, memberCount);
+  const isParallel = turnMode === TurnMode.parallel;
   let previous: Message | undefined;
   let previousRound: number | undefined;
 
@@ -180,10 +182,26 @@ export function buildStreamItems(
       message.role === MessageRole.bot &&
       typeof message.turnSeq === "number" &&
       message.turnSeq > 0
-        ? Math.floor((message.turnSeq - 1) / step) + 1
+        ? isParallel
+          ? message.turnSeq
+          : Math.floor((message.turnSeq - 1) / step) + 1
         : undefined;
 
-    if (!hadDivider && previous && !isCurrentSystem) {
+    if (
+      isParallel &&
+      !isCurrentSystem &&
+      botRound !== undefined &&
+      (previousRound === undefined ||
+        botRound > previousRound ||
+        (!isPrevSystem && previous?.role === MessageRole.leader))
+    ) {
+      items.push({
+        kind: "round_divider",
+        key: `round-${message.id}`,
+        label: `الجولة المتوازية ${formatNumberAr(botRound)}`,
+      });
+      hadDivider = true;
+    } else if (!hadDivider && previous && !isCurrentSystem) {
       let roundLabel: string | null = null;
       if (
         !isPrevSystem &&

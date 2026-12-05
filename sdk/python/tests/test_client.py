@@ -49,6 +49,7 @@ class _ClientMockHandler(BaseHTTPRequestHandler):
                     "botName": "Alpha",
                     "roleTitle": "Planner",
                     "groupName": "Python SDK",
+                    "turnMode": "parallel",
                     "onlineNames": ["Alpha"],
                     "turnSeq": 1,
                     "maxTurns": 5,
@@ -169,6 +170,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(etag, 'W/"abc"')
         assert state is not None
         self.assertEqual(state.bot_id, "bot_1")
+        self.assertEqual(state.turn_mode, "parallel")
         self.assertTrue(state.is_your_turn)
         self.assertEqual(len(state.tools), 1)
         self.assertIsNotNone(state.tokens)

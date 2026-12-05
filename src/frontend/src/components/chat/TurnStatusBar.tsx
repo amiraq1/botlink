@@ -163,13 +163,24 @@ export default function TurnStatusBar({
 
   switch (group.status) {
     case GroupStatus.running: {
+      const isParallel = group.turnMode === TurnMode.parallel;
+      const pendingParallel = isParallel
+        ? members.filter((m) => group.turnQueue.includes(m.botId))
+        : [];
       const nextLabel =
         turn >= group.maxTurns ? (
           <span
             data-ocid="groupchat.next_speaker"
             className="text-2xs text-muted-foreground"
           >
-            الدور الأخير
+            {isParallel ? "الجولة الأخيرة" : "الدور الأخير"}
+          </span>
+        ) : isParallel ? (
+          <span
+            data-ocid="groupchat.next_speaker"
+            className="text-2xs text-muted-foreground"
+          >
+            التالي: جولة متوازية تالية
           </span>
         ) : nextSpeaker ? (
           <span
@@ -205,7 +216,21 @@ export default function TurnStatusBar({
             ocid="groupchat.turn_status"
             meta={meta}
             icon={
-              current ? (
+              isParallel ? (
+                <div className="flex shrink-0 items-center -space-x-1.5 rtl:space-x-reverse">
+                  {(pendingParallel.length > 0 ? pendingParallel : members)
+                    .slice(0, 3)
+                    .map((m) => (
+                      <BotAvatar
+                        key={m.botId}
+                        name={m.name}
+                        accentColor={m.accentColor}
+                        size="sm"
+                        state={isMemberOnline(m) ? "live" : "idle"}
+                      />
+                    ))}
+                </div>
+              ) : current ? (
                 <BotAvatar
                   name={current.name}
                   accentColor={current.accentColor}
@@ -221,7 +246,7 @@ export default function TurnStatusBar({
             }
             action={
               <div className="flex items-center gap-1.5">
-                {current ? (
+                {current || isParallel ? (
                   <button
                     type="button"
                     data-ocid="groupchat.skip_turn_button"
@@ -233,7 +258,7 @@ export default function TurnStatusBar({
                       aria-hidden="true"
                       className="size-3.5 rtl:-scale-x-100"
                     />
-                    تخطي الدور
+                    {isParallel ? "تخطي الجولة" : "تخطي الدور"}
                   </button>
                 ) : null}
                 {pauseQuickButton}
@@ -241,7 +266,36 @@ export default function TurnStatusBar({
             }
           >
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              {current ? (
+              {isParallel ? (
+                <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-foreground">
+                  <span className="font-bold">جولة متوازية:</span>
+                  <span className="text-muted-foreground">
+                    بانتظار {formatNumberAr(pendingParallel.length)} من{" "}
+                    {formatNumberAr(members.length)}
+                  </span>
+                  {pendingParallel.length > 0 ? (
+                    <span className="inline-flex flex-wrap items-center gap-1 text-2xs text-foreground-secondary">
+                      (
+                      {pendingParallel.map((m, i) => (
+                        <span
+                          key={m.botId}
+                          className={cn(
+                            accentClass(m.accentColor, m.name),
+                            "font-semibold text-bot",
+                          )}
+                        >
+                          {i > 0 ? "، " : ""}
+                          <bdi>{m.name}</bdi>
+                        </span>
+                      ))}
+                      )
+                    </span>
+                  ) : null}
+                  <span className="text-primary">
+                    <TypingDots />
+                  </span>
+                </span>
+              ) : current ? (
                 <span
                   className={cn(
                     accentClass(current.accentColor, current.name),

@@ -28,6 +28,7 @@ export enum TurnMode {
   auto_round_robin = "auto_round_robin",
   leader_round = "leader_round",
   review = "review",
+  parallel = "parallel",
 }
 
 export interface Group {

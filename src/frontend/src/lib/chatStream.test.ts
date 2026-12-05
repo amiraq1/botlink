@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type Message, MessageRole } from "./api";
+import { type Message, MessageRole, TurnMode } from "./api";
 import {
   LONG_MESSAGE_LINE_LIMIT,
   buildStreamItems,
@@ -107,6 +107,24 @@ test("buildStreamItems groups consecutive sender messages and inserts round/lead
   assert.equal(items[8].kind, "round_divider");
   assert.equal(items[9].kind, "message");
   assert.equal(items[9].kind === "message" && items[9].grouped, false);
+});
+
+test("buildStreamItems groups parallel round messages under parallel round dividers", () => {
+  const msgs: Message[] = [
+    makeMessage({ id: 1, senderBotId: "bot_1", senderName: "A", turnSeq: 1 }),
+    makeMessage({ id: 2, senderBotId: "bot_2", senderName: "B", turnSeq: 1 }),
+    makeMessage({ id: 3, senderBotId: "bot_1", senderName: "A", turnSeq: 2 }),
+  ];
+
+  const items = buildStreamItems(msgs, 2, TurnMode.parallel);
+  assert.equal(items[0].kind, "date_divider");
+  assert.equal(items[1].kind, "round_divider");
+  assert.equal(items[1].kind === "round_divider" && items[1].label, "الجولة المتوازية ١");
+  assert.equal(items[2].kind, "message");
+  assert.equal(items[3].kind, "message");
+  assert.equal(items[4].kind, "round_divider");
+  assert.equal(items[4].kind === "round_divider" && items[4].label, "الجولة المتوازية ٢");
+  assert.equal(items[5].kind, "message");
 });
 
 test("formatQuoteForComposer inserts @bot and truncated excerpt", () => {

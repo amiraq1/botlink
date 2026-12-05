@@ -3,8 +3,7 @@ import GroupIntroCard from "@/components/chat/GroupIntroCard";
 import MessageBubble from "@/components/chat/MessageBubble";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import type { GroupDetail, Message, MessageId } from "@/lib/api";
-import { GroupStatus } from "@/lib/api";
+import { type GroupDetail, GroupStatus, type Message, type MessageId, TurnMode } from "@/lib/api";
 import { buildStreamItems } from "@/lib/chatStream";
 import { isMemberOnline } from "@/lib/convert";
 import { ArrowDown, Info, MessageCircle, SearchX } from "lucide-react";
@@ -130,8 +129,13 @@ export default function MessageStream({
   }, [activeMatchId, activeMatchTick]);
 
   const items = useMemo(
-    () => buildStreamItems(visibleMessages, detail.members.length),
-    [visibleMessages, detail.members.length],
+    () =>
+      buildStreamItems(
+        visibleMessages,
+        detail.members.length,
+        detail.group.turnMode,
+      ),
+    [visibleMessages, detail.members.length, detail.group.turnMode],
   );
 
   const mentionMembers = useMemo(
@@ -144,8 +148,16 @@ export default function MessageStream({
     [detail.members],
   );
 
+  const isParallelRunning =
+    detail.group.status === GroupStatus.running &&
+    detail.group.turnMode === TurnMode.parallel;
+
+  const pendingParallel = isParallelRunning
+    ? detail.members.filter((m) => detail.group.turnQueue.includes(m.botId))
+    : [];
+
   const current =
-    detail.group.status === GroupStatus.running
+    detail.group.status === GroupStatus.running && !isParallelRunning
       ? detail.members.find((m) => m.botId === detail.group.currentTurnBotId)
       : undefined;
 
@@ -257,7 +269,33 @@ export default function MessageStream({
               );
             })
           )}
-          {!filterActive && current ? (
+          {!filterActive && isParallelRunning && pendingParallel.length > 0 ? (
+            <div
+              data-ocid="groupchat.parallel_pending"
+              className="msg-row flex animate-fade-in flex-wrap items-center gap-2 rounded-2xl border border-border bg-secondary/60 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <div className="flex shrink-0 items-center -space-x-1.5 rtl:space-x-reverse">
+                {pendingParallel.slice(0, 4).map((m) => (
+                  <BotAvatar
+                    key={m.botId}
+                    name={m.name}
+                    accentColor={m.accentColor}
+                    size="sm"
+                    state={isMemberOnline(m) ? "live" : "idle"}
+                  />
+                ))}
+              </div>
+              <span className="min-w-0 flex-1 leading-relaxed">
+                {pendingParallel.map((m, i) => (
+                  <span key={m.botId} className="font-semibold text-foreground">
+                    {i > 0 ? "، " : ""}
+                    <bdi>{m.name}</bdi>
+                  </span>
+                ))}{" "}
+                <span>يكتبون ردود الجولة بالتوازي…</span>
+              </span>
+            </div>
+          ) : !filterActive && current ? (
             <TypingBubble
               name={current.name}
               accentColor={current.accentColor}

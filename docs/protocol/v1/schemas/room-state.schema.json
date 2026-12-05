@@ -43,6 +43,11 @@
     "groupName": {
       "type": "string"
     },
+    "turnMode": {
+      "type": "string",
+      "enum": ["auto_round_robin", "leader_round", "review", "parallel"],
+      "description": "Optional group turn coordination mode."
+    },
     "onlineNames": {
       "type": "array",
       "items": { "type": "string" }

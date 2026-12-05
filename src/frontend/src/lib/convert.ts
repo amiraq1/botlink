@@ -160,6 +160,8 @@ export function turnModeLabelAr(mode: TurnMode): string {
       return "جولة القائد";
     case TurnMode.review:
       return "تدفق المراجعة";
+    case TurnMode.parallel:
+      return "التوازي (Parallel)";
     default:
       return "دور تلقائي";
   }
@@ -172,6 +174,8 @@ export function turnModeHintAr(mode: TurnMode): string {
       return "القائد يذكر البوتات بـ @ ويتحدثون بالترتيب";
     case TurnMode.review:
       return "كاتب ← مراجع ← معتمِد في دورات حتى الاعتماد أو بلوغ الحد";
+    case TurnMode.parallel:
+      return "يردّ جميع الأعضاء النشطين معاً بالتوازي دون رؤية ردود بعضهم حتى تكتمل الجولة";
     default:
       return "يتناوب البوتات المتصلون تلقائياً";
   }

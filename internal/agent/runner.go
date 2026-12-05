@@ -63,6 +63,11 @@ type activeRun struct {
 	cancel  context.CancelFunc
 }
 
+type agentSlot struct {
+	groupID int64
+	botID   string
+}
+
 // Runner claims and executes managed-agent turns. It is safe for concurrent
 // use: Tick may be called directly (tests) while Run drives it in production.
 type Runner struct {
@@ -76,11 +81,11 @@ type Runner struct {
 	sem       chan struct{}
 	wakeCh    chan struct{}
 
-	mu        sync.Mutex
-	active    map[int64]activeRun
-	groupBusy map[int64]bool
-	stopRun   context.CancelFunc
-	closed    bool
+	mu       sync.Mutex
+	active   map[int64]activeRun
+	slotBusy map[agentSlot]bool
+	stopRun  context.CancelFunc
+	closed   bool
 }
 
 func NewRunner(st *store.Store, cfg Config) *Runner {
@@ -118,7 +123,7 @@ func NewRunner(st *store.Store, cfg Config) *Runner {
 		sem:       make(chan struct{}, conc),
 		wakeCh:    make(chan struct{}, 1),
 		active:    map[int64]activeRun{},
-		groupBusy: map[int64]bool{},
+		slotBusy:  map[agentSlot]bool{},
 	}
 }
 
@@ -203,7 +208,11 @@ func (r *Runner) Tick(ctx context.Context) {
 			// or already claimed (including a terminal row).
 			continue
 		}
-		if r.isGroupBusy(a.GroupID) {
+		if a.Parallel {
+			if r.isSlotBusy(a.GroupID, a.BotID) {
+				continue
+			}
+		} else if r.isGroupBusy(a.GroupID) {
 			continue
 		}
 		// Never queue goroutines behind the global limit: leave the turn
@@ -214,17 +223,17 @@ func (r *Runner) Tick(ctx context.Context) {
 		default:
 			return
 		}
-		if !r.markGroupBusy(a.GroupID) {
+		if !r.markSlotBusy(a.GroupID, a.BotID, a.Parallel) {
 			<-r.sem
 			continue
 		}
-		go func(runID, groupID int64) {
+		go func(runID, groupID int64, botID string) {
 			defer func() {
-				r.unmarkGroupBusy(groupID)
+				r.unmarkSlotBusy(groupID, botID)
 				<-r.sem
 			}()
 			r.execute(ctx, runID)
-		}(run.ID, a.GroupID)
+		}(run.ID, a.GroupID, a.BotID)
 	}
 }
 
@@ -386,26 +395,45 @@ func (r *Runner) unregister(runID int64) {
 	r.mu.Unlock()
 }
 
-func (r *Runner) markGroupBusy(groupID int64) bool {
+func (r *Runner) markSlotBusy(groupID int64, botID string, parallel bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.groupBusy[groupID] {
+	slot := agentSlot{groupID: groupID, botID: botID}
+	if r.slotBusy[slot] {
 		return false
 	}
-	r.groupBusy[groupID] = true
+	if !parallel {
+		for k := range r.slotBusy {
+			if k.groupID == groupID {
+				return false
+			}
+		}
+	}
+	r.slotBusy[slot] = true
 	return true
 }
 
-func (r *Runner) unmarkGroupBusy(groupID int64) {
+func (r *Runner) unmarkSlotBusy(groupID int64, botID string) {
 	r.mu.Lock()
-	delete(r.groupBusy, groupID)
+	delete(r.slotBusy, agentSlot{groupID: groupID, botID: botID})
 	r.mu.Unlock()
+}
+
+func (r *Runner) isSlotBusy(groupID int64, botID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slotBusy[agentSlot{groupID: groupID, botID: botID}]
 }
 
 func (r *Runner) isGroupBusy(groupID int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.groupBusy[groupID]
+	for k := range r.slotBusy {
+		if k.groupID == groupID {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) fail(ctx context.Context, runID int64, code, msg string) {

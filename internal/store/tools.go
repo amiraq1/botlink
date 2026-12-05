@@ -863,7 +863,7 @@ func (s *Store) ReserveBotToolCall(ctx context.Context, token string, expectedTu
 		if g.TurnSeq != expectedTurnSeq {
 			return wrapErr(ErrValidation, "stale turn sequence")
 		}
-		if g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != m.BotID {
+		if !botHoldsTurn(g, m.BotID) {
 			return wrapErr(ErrValidation, "it is not your turn")
 		}
 
@@ -980,8 +980,7 @@ func (s *Store) MarkToolCallExecutionStartedForTurn(ctx context.Context, id, gro
 		if g.Status != "running" ||
 			g.TurnSeq != expectedTurnSeq ||
 			g.TurnEpoch != expectedTurnEpoch ||
-			g.CurrentTurnBotID == nil ||
-			*g.CurrentTurnBotID != botID {
+			!botHoldsTurn(g, botID) {
 			return ErrCallNotPending
 		}
 
@@ -1029,8 +1028,7 @@ func (s *Store) CompleteToolCallForTurn(ctx context.Context, id, groupID int64, 
 			g.Status == "running" &&
 			g.TurnSeq == expectedTurnSeq &&
 			g.TurnEpoch == expectedTurnEpoch &&
-			g.CurrentTurnBotID != nil &&
-			*g.CurrentTurnBotID == botID
+			botHoldsTurn(g, botID)
 
 		if !stillCurrent {
 			ids, err := cancelToolCallsReturningIDs(ctx, conn, `
@@ -1261,7 +1259,7 @@ func (s *Store) ValidateBotTurnForTool(ctx context.Context, token string, expect
 	if g.TurnSeq != expectedTurnSeq {
 		return 0, "", wrapErr(ErrValidation, "stale turn sequence")
 	}
-	if g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != m.BotID {
+	if !botHoldsTurn(g, m.BotID) {
 		return 0, "", wrapErr(ErrValidation, "it is not your turn")
 	}
 	return m.GroupID, m.BotID, nil

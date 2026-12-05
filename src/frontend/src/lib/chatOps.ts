@@ -55,6 +55,10 @@ export function resolveNextSpeaker(
     return null;
   }
 
+  if (group.turnMode === TurnMode.parallel) {
+    return null;
+  }
+
   if (group.turnMode === TurnMode.review) {
     if (members.length < 2) return null;
     const currentId = group.currentTurnBotId ?? "";

@@ -190,6 +190,7 @@ type RoomState struct {
 	RoleTitle   string       `json:"roleTitle"`
 	RolePrompt  string       `json:"rolePrompt,omitempty"`
 	GroupName   string       `json:"groupName"`
+	TurnMode    string       `json:"turnMode,omitempty"`
 	OnlineNames []string     `json:"onlineNames"`
 	TurnSeq     int64        `json:"turnSeq"`
 	MaxTurns    int64        `json:"maxTurns"`
@@ -276,7 +277,7 @@ func (s *Store) key() []byte {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 11
+const CurrentSchemaVersion = 12
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1096,6 +1097,21 @@ WHERE (token_hash != '' OR token_enc != '')
 				return err
 			},
 		},
+		{
+			version: 12,
+			name:    "012_parallel_round_message_index",
+			apply: func(ctx context.Context, conn *sql.Conn) error {
+				// Parallel rounds store multiple bot replies under the same
+				// round turn_seq while preserving one-reply-per-bot-per-turn
+				// uniqueness.
+				_, err := conn.ExecContext(ctx, `
+DROP INDEX IF EXISTS idx_messages_group_turn;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_group_turn
+  ON messages(group_id, turn_seq, sender_bot_id) WHERE turn_seq IS NOT NULL;
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1812,6 +1828,66 @@ func loadLastMessage(ctx context.Context, q querier, groupID int64) (*Message, e
 		return nil, nil
 	}
 	return &msgs[0], nil
+}
+
+// loadLastMessageBeforeTurn returns the newest message strictly prior to the
+// current round turn_seq (or any leader/system message), used by parallel mocks
+// so concurrent mock members cannot quote each other's hidden replies.
+func loadLastMessageBeforeTurn(ctx context.Context, q querier, groupID, openTurnSeq int64) (*Message, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		 FROM messages
+		 WHERE group_id = ?
+		   AND NOT (turn_seq = ? AND role = 'bot' AND sender_bot_id != 'system')
+		 ORDER BY id DESC LIMIT 1`, groupID, openTurnSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	msgs, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(msgs) == 0 {
+		return nil, nil
+	}
+	return &msgs[0], nil
+}
+
+// loadVisibleMessagesPageForBot returns the newest limit messages visible to
+// viewerBotID. In an open parallel round, replies submitted by other bots in
+// the current round remain hidden until the round finishes.
+func loadVisibleMessagesPageForBot(ctx context.Context, q querier, g *Group, viewerBotID string, limit int64) ([]Message, error) {
+	if g == nil {
+		return []Message{}, nil
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	hideCurrentRound := g.TurnMode == "parallel" &&
+		(g.Status == "running" || g.Status == "paused") &&
+		len(g.TurnQueue) > 0
+	if !hideCurrentRound {
+		return loadMessagesPage(ctx, q, g.ID, 0, 0, limit)
+	}
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		 FROM (
+			SELECT * FROM messages
+			WHERE group_id = ?
+			  AND NOT (turn_seq = ? AND role = 'bot' AND sender_bot_id != 'system' AND sender_bot_id != ?)
+			ORDER BY id DESC LIMIT ?
+		 )
+		 ORDER BY id ASC`,
+		g.ID, g.TurnSeq, viewerBotID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMessages(rows)
 }
 
 // loadMessagesPage loads at most limit messages. beforeID/afterID are

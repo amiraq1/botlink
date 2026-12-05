@@ -35,6 +35,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -1043,7 +1044,7 @@ func (s *Store) EnsureAgentRun(ctx context.Context, groupID int64, botID string,
 		if err != nil {
 			return err
 		}
-		if g.Status != "running" || g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != botID {
+		if !botHoldsTurn(g, botID) {
 			return nil
 		}
 		agent, err := loadManagedAgent(ctx, conn, groupID, botID)
@@ -1121,7 +1122,7 @@ func (s *Store) StartAgentRun(ctx context.Context, runID int64, in AgentRunStart
 			return err
 		}
 		if g.Status != "running" || g.TurnEpoch != r.TurnEpoch || g.TurnSeq != r.TurnSeq ||
-			g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != r.BotID {
+			!botHoldsTurn(g, r.BotID) {
 			return markRunTerminal(ctx, conn, r.ID, AgentRunDiscarded, "turn_moved_on",
 				"the turn was skipped, paused or completed before the run started", nowMs)
 		}
@@ -1239,16 +1240,17 @@ type AgentAssignment struct {
 	TurnSeq       int64
 	TurnEpoch     int64
 	TurnStartedAt int64
+	Parallel      bool
 }
 
 // RunnableManagedAssignments lists current managed assignments using the read
 // pool. Disabled agents and groups that are not running are never returned.
 func (s *Store) RunnableManagedAssignments(ctx context.Context) ([]AgentAssignment, error) {
 	rows, err := s.ro.QueryContext(ctx, `
-		SELECT g.id, g.current_turn_bot_id, g.turn_seq, g.turn_epoch, g.turn_started_at
+		SELECT g.id, g.turn_mode, g.current_turn_bot_id, g.turn_queue, g.turn_seq, g.turn_epoch, g.turn_started_at, ma.bot_id
 		FROM groups g
-		JOIN managed_agents ma ON ma.group_id = g.id AND ma.bot_id = g.current_turn_bot_id
-		WHERE g.status = 'running' AND g.current_turn_bot_id IS NOT NULL AND ma.enabled = 1`)
+		JOIN managed_agents ma ON ma.group_id = g.id AND ma.enabled = 1
+		WHERE g.status = 'running'`)
 	if err != nil {
 		return nil, err
 	}
@@ -1256,14 +1258,33 @@ func (s *Store) RunnableManagedAssignments(ctx context.Context) ([]AgentAssignme
 	var out []AgentAssignment
 	for rows.Next() {
 		var a AgentAssignment
-		var botID sql.NullString
-		if err := rows.Scan(&a.GroupID, &botID, &a.TurnSeq, &a.TurnEpoch, &a.TurnStartedAt); err != nil {
+		var turnMode, turnQueue, maBotID string
+		var curBotID sql.NullString
+		if err := rows.Scan(&a.GroupID, &turnMode, &curBotID, &turnQueue, &a.TurnSeq, &a.TurnEpoch, &a.TurnStartedAt, &maBotID); err != nil {
 			return nil, err
 		}
-		if !botID.Valid {
+		if turnMode == "parallel" {
+			var q []string
+			_ = json.Unmarshal([]byte(turnQueue), &q)
+			found := false
+			for _, id := range q {
+				if id == maBotID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+			a.BotID = maBotID
+			a.Parallel = true
+			out = append(out, a)
 			continue
 		}
-		a.BotID = botID.String
+		if !curBotID.Valid || curBotID.String != maBotID {
+			continue
+		}
+		a.BotID = maBotID
 		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
@@ -1314,7 +1335,7 @@ func (s *Store) LoadAgentRunPrompt(ctx context.Context, runID, maxMessages int64
 	if maxMessages > 100 {
 		maxMessages = 100
 	}
-	msgs, err := loadMessagesPage(ctx, s.ro, run.GroupID, 0, 0, maxMessages)
+	msgs, err := loadVisibleMessagesPageForBot(ctx, s.ro, g, run.BotID, maxMessages)
 	if err != nil {
 		return nil, err
 	}
@@ -1490,7 +1511,7 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 				"the group was paused or stopped", nowMs)
 		}
 		if g.TurnEpoch != r.TurnEpoch || g.TurnSeq != r.TurnSeq ||
-			g.CurrentTurnBotID == nil || *g.CurrentTurnBotID != r.BotID {
+			!botHoldsTurn(g, r.BotID) {
 			return markRunTerminal(ctx, conn, r.ID, AgentRunDiscarded, "turn_moved_on",
 				"the turn was skipped or completed", nowMs)
 		}
@@ -1512,9 +1533,7 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 		if err != nil {
 			return err
 		}
-		g.SkipStreak = 0
-		advanceAfterReply(g, ms, nowMs)
-		if err := cancelPendingToolCallsTx(ctx, conn, r.GroupID, nowMs); err != nil {
+		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content, nowMs); err != nil {
 			return err
 		}
 		if err := s.saveGroup(ctx, conn, g); err != nil {

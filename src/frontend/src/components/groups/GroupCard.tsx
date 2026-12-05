@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   Clock,
   GitPullRequest,
+  Layers,
   OctagonX,
   Pause,
   Repeat,
@@ -115,7 +116,9 @@ function GroupCard({
       ? AtSign
       : group.turnMode === TurnMode.review
         ? GitPullRequest
-        : Repeat;
+        : group.turnMode === TurnMode.parallel
+          ? Layers
+          : Repeat;
 
   return (
     <li

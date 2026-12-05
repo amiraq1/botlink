@@ -146,6 +146,24 @@ test("resolveNextSpeaker advances sequentially in review mode regardless of onli
   assert.equal(wrapped?.certain, true);
 });
 
+test("resolveNextSpeaker returns null in parallel mode", () => {
+  const members = [
+    makeMember("bot_1", "Alpha", { online: true }),
+    makeMember("bot_2", "Beta", { online: true }),
+  ];
+  const next = resolveNextSpeaker(
+    makeGroup({
+      turnMode: TurnMode.parallel,
+      currentTurnBotId: "bot_1",
+      turnQueue: ["bot_1", "bot_2"],
+      turnSeq: 1,
+      maxTurns: 6,
+    }),
+    members,
+  );
+  assert.equal(next, null);
+});
+
 test("formatElapsedTimer formats mm:ss and hh:mm:ss cleanly", () => {
   const start = 1_700_000_000_000;
   assert.equal(formatElapsedTimer(start, start + 15_000), "00:15");
