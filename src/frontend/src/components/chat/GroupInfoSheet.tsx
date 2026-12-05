@@ -1,5 +1,6 @@
 import AddMemberForm from "@/components/chat/AddMemberForm";
 import {
+  BotHealthDashboardSection,
   ControlsSection,
   ExportSection,
   MaxTurnsSection,
@@ -53,6 +54,7 @@ export default function GroupInfoSheet({
           <TurnModeSection group={group} />
           <ControlsSection controls={controls} />
           <MaxTurnsSection group={group} />
+          <BotHealthDashboardSection detail={detail} enabled={open} />
           <SharedContextSection group={group} />
           <SkillsSection detail={detail} />
           <RoundSummariesSection detail={detail} />

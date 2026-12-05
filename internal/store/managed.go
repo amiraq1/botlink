@@ -1640,6 +1640,29 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 			// stored message with an open run: roll everything back.
 			return errRunStale
 		}
+		var recTokens *UsageTokens
+		if prompt != nil || completion != nil || total != nil {
+			recTokens = &UsageTokens{
+				PromptTokens:     prompt,
+				CompletionTokens: completion,
+				TotalTokens:      total,
+			}
+		}
+		var recCost *UsageCost
+		if cost != nil {
+			usd := "USD"
+			bCopy := basis
+			confBool := confirmed != 0
+			recCost = &UsageCost{
+				CostMicros:    cost,
+				Currency:      &usd,
+				CostBasis:     &bCopy,
+				CostConfirmed: &confBool,
+			}
+		}
+		if err := recordRoomUsageTx(ctx, conn, r.GroupID, r.BotID, seq, recTokens, recCost, nowMs); err != nil {
+			return err
+		}
 		accepted = true
 		return nil
 	})

@@ -175,6 +175,7 @@ func main() {
 	}
 
 	cookieSecure := os.Getenv("COOKIE_SECURE") == "1"
+	metricsToken := strings.TrimSpace(os.Getenv("METRICS_TOKEN"))
 
 	srv := server.New(server.Config{
 		Addr:                   ":" + port,
@@ -190,6 +191,7 @@ func main() {
 		TurnTimeoutSec:         turnTimeoutSec,
 		AgentMaxConcurrency:    agentConcurrency,
 		ProviderBaseURL:        providerBaseURL,
+		MetricsToken:           metricsToken,
 		Production:             production,
 		CookieSecure:           cookieSecure,
 	}, st)

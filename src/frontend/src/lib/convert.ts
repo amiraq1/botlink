@@ -218,6 +218,40 @@ export function formatLatencyAr(latencyMs: number): string {
   return `${(latencyMs / 1000).toLocaleString("ar-EG", { maximumFractionDigits: 1 })} ث`;
 }
 
+/** Derived bot health state label in Arabic. */
+export function healthStatusLabelAr(status: string): string {
+  switch (status) {
+    case "live":
+      return "حي";
+    case "degraded":
+      return "متدهور";
+    case "down":
+      return "ساقط";
+    default:
+      return "غير معروف";
+  }
+}
+
+/** Compact token counter formatted in Arabic. */
+export function formatTokensAr(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return "٠ توكن";
+  return `${formatNumberAr(Math.round(tokens))} توكن`;
+}
+
+/** Monetary cost in micros formatted cleanly without fabricating missing currency. */
+export function formatCostMicrosAr(
+  costMicros: number,
+  currency?: string,
+): string {
+  if (!Number.isFinite(costMicros) || costMicros < 0) return "";
+  const dollars = costMicros / 1_000_000;
+  const cur = currency?.trim() || "USD";
+  return `${dollars.toLocaleString("en-US", {
+    minimumFractionDigits: dollars > 0 && dollars < 0.01 ? 4 : 2,
+    maximumFractionDigits: 4,
+  })} ${cur}`;
+}
+
 /** Arabic presence label, e.g. "٣ متصل". */
 export function onlineCountLabelAr(online: number): string {
   return `${formatNumberAr(online)} متصل`;

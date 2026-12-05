@@ -2,6 +2,7 @@ import type { GroupControls } from "@/components/chat/useGroupControls";
 import {
   useApproveRoundSummary,
   useDeleteGroupSkill,
+  useGroupHealth,
   useSetMaxTurns,
   useSetSharedContext,
   useSetTurnMode,
@@ -16,6 +17,7 @@ import {
   MAX_SKILL_NAME_CHARS,
   MAX_SUMMARY_CHARS,
   TurnMode,
+  type UsageSummary,
 } from "@/lib/api";
 import {
   buildMarkdownFilename,
@@ -24,13 +26,20 @@ import {
 import {
   bigintToNumber,
   formatClockAr,
+  formatCostMicrosAr,
+  formatLatencyAr,
   formatNumberAr,
+  formatTokensAr,
+  healthStatusLabelAr,
   numberToBigint,
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import {
+  Activity,
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Coins,
   Download,
   Pause,
   Play,
@@ -38,6 +47,7 @@ import {
   Power,
   Sparkles,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -348,10 +358,13 @@ export function SharedContextSection({ group }: { group: Group }) {
           <span
             className={cn(
               "text-2xs tabular",
-              tooLong ? "font-semibold text-destructive" : "text-muted-foreground",
+              tooLong
+                ? "font-semibold text-destructive"
+                : "text-muted-foreground",
             )}
           >
-            {formatNumberAr(charCount)} / {formatNumberAr(MAX_SHARED_CONTEXT_CHARS)}
+            {formatNumberAr(charCount)} /{" "}
+            {formatNumberAr(MAX_SHARED_CONTEXT_CHARS)}
           </span>
           <button
             type="submit"
@@ -433,7 +446,10 @@ export function SkillsSection({ detail }: { detail: GroupDetail }) {
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                  <Sparkles aria-hidden="true" className="size-3.5 text-primary" />
+                  <Sparkles
+                    aria-hidden="true"
+                    className="size-3.5 text-primary"
+                  />
                   <bdi className="truncate">{sk.name}</bdi>
                 </p>
                 <p className="whitespace-pre-wrap break-words text-2xs leading-relaxed text-foreground-secondary">
@@ -489,14 +505,19 @@ export function SkillsSection({ detail }: { detail: GroupDetail }) {
                 : "text-muted-foreground",
             )}
           >
-            الاسم {formatNumberAr(nameLen)}/{formatNumberAr(MAX_SKILL_NAME_CHARS)} · النص{" "}
-            {formatNumberAr(contentLen)}/{formatNumberAr(MAX_SKILL_CONTENT_CHARS)}
+            الاسم {formatNumberAr(nameLen)}/
+            {formatNumberAr(MAX_SKILL_NAME_CHARS)} · النص{" "}
+            {formatNumberAr(contentLen)}/
+            {formatNumberAr(MAX_SKILL_CONTENT_CHARS)}
           </span>
           <button
             type="submit"
             data-ocid="groupinfo.skill_add_button"
             disabled={!valid || upsert.isPending}
-            className={cn(CTRL, "border-primary/40 bg-primary/15 text-foreground hover:bg-primary/25")}
+            className={cn(
+              CTRL,
+              "border-primary/40 bg-primary/15 text-foreground hover:bg-primary/25",
+            )}
           >
             <Plus aria-hidden="true" className="size-4" />
             {isUpdate ? "تحديث المهارة" : "إضافة مهارة"}
@@ -504,7 +525,8 @@ export function SkillsSection({ detail }: { detail: GroupDetail }) {
         </div>
         {atCap ? (
           <p role="alert" className="text-xs text-destructive">
-            بلغت المجموعة الحد الأقصى للمهارات ({formatNumberAr(MAX_GROUP_SKILLS)}).
+            بلغت المجموعة الحد الأقصى للمهارات (
+            {formatNumberAr(MAX_GROUP_SKILLS)}).
           </p>
         ) : null}
         {upsert.isError ? (
@@ -543,7 +565,9 @@ export function RoundSummariesSection({ detail }: { detail: GroupDetail }) {
   };
 
   return (
-    <Section title={`خلاصات الجولات المعتمدة (${formatNumberAr(summaries.length)})`}>
+    <Section
+      title={`خلاصات الجولات المعتمدة (${formatNumberAr(summaries.length)})`}
+    >
       <form onSubmit={handleApprove} className="space-y-2">
         <textarea
           rows={3}
@@ -561,7 +585,9 @@ export function RoundSummariesSection({ detail }: { detail: GroupDetail }) {
           <span
             className={cn(
               "text-2xs tabular",
-              tooLong ? "font-semibold text-destructive" : "text-muted-foreground",
+              tooLong
+                ? "font-semibold text-destructive"
+                : "text-muted-foreground",
             )}
           >
             {formatNumberAr(len)} / {formatNumberAr(MAX_SUMMARY_CHARS)}
@@ -578,7 +604,8 @@ export function RoundSummariesSection({ detail }: { detail: GroupDetail }) {
         </div>
         {tooLong ? (
           <p role="alert" className="text-xs text-destructive">
-            تجاوزت الخلاصة الحد الأقصى ({formatNumberAr(MAX_SUMMARY_CHARS)} حرفاً).
+            تجاوزت الخلاصة الحد الأقصى ({formatNumberAr(MAX_SUMMARY_CHARS)}{" "}
+            حرفاً).
           </p>
         ) : null}
         {approve.isError ? (
@@ -627,6 +654,172 @@ export function RoundSummariesSection({ detail }: { detail: GroupDetail }) {
         <p className="text-2xs text-muted-foreground">
           لم تُعتمد أي خلاصة جولة بعد.
         </p>
+      )}
+    </Section>
+  );
+}
+
+function UsagePillRow({ usage }: { usage?: UsageSummary }) {
+  if (!usage || (!usage.hasTokenUsage && !usage.hasCostUsage)) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-2xs tabular">
+      {usage.hasTokenUsage ? (
+        <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-foreground-secondary">
+          <Sparkles aria-hidden="true" className="size-3 text-primary" />
+          {formatTokensAr(usage.totalTokens)}
+          {usage.promptTokens > 0 || usage.completionTokens > 0 ? (
+            <span className="text-muted-foreground">
+              ({formatNumberAr(usage.promptTokens)} إدخال /{" "}
+              {formatNumberAr(usage.completionTokens)} إخراج)
+            </span>
+          ) : null}
+        </span>
+      ) : null}
+      {usage.hasCostUsage ? (
+        <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-foreground-secondary">
+          <Coins aria-hidden="true" className="size-3 text-amber-400" />
+          {formatCostMicrosAr(usage.costMicros, usage.currency)}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function HealthStatusPill({ status }: { status: string }) {
+  const label = healthStatusLabelAr(status);
+  if (status === "live") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-2xs font-bold text-emerald-300">
+        <CheckCircle2 aria-hidden="true" className="size-3" />
+        {label}
+      </span>
+    );
+  }
+  if (status === "degraded") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-2xs font-bold text-amber-300">
+        <AlertTriangle aria-hidden="true" className="size-3" />
+        {label}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/15 px-2 py-0.5 text-2xs font-bold text-destructive">
+      <XCircle aria-hidden="true" className="size-3" />
+      {label}
+    </span>
+  );
+}
+
+export function BotHealthDashboardSection({
+  detail,
+  enabled = true,
+}: {
+  detail: GroupDetail;
+  enabled?: boolean;
+}) {
+  const healthQuery = useGroupHealth(detail.group.id, enabled);
+  const report = healthQuery.data;
+  const members = report?.members ?? [];
+  const groupUsage = report?.usage ?? detail.usage;
+
+  return (
+    <Section title="صحة البوتات والاستهلاك">
+      {groupUsage && (groupUsage.hasTokenUsage || groupUsage.hasCostUsage) ? (
+        <div
+          data-ocid="groupinfo.usage_summary"
+          className="rounded-xl border border-border-subtle bg-surface/60 p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+            <span className="font-semibold text-foreground">
+              إجمالي استهلاك المجموعة
+            </span>
+            <span className="tabular">
+              {formatNumberAr(groupUsage.reportedTurns)} جولات مسجلة
+            </span>
+          </div>
+          <UsagePillRow usage={groupUsage} />
+        </div>
+      ) : null}
+
+      {healthQuery.isLoading && members.length === 0 ? (
+        <p className="text-2xs text-muted-foreground">
+          جارٍ تحميل مؤشرات الصحة...
+        </p>
+      ) : members.length === 0 ? (
+        <p className="text-2xs text-muted-foreground">
+          لا توجد بيانات صحة متاحة بعد.
+        </p>
+      ) : (
+        <ul data-ocid="groupinfo.health_list" className="space-y-2">
+          {members.map((m) => {
+            const totalAttempts = m.responseCount + m.skipCount;
+            const failRate =
+              totalAttempts > 0
+                ? Math.round((m.skipCount * 100) / totalAttempts)
+                : 0;
+            const avgText = formatLatencyAr(m.avgLatencyMs) || "—";
+            const p95Text = formatLatencyAr(m.p95LatencyMs) || "—";
+            return (
+              <li
+                key={m.botId}
+                data-ocid={`groupinfo.health.${m.botId}`}
+                className="rounded-xl border border-border-subtle bg-surface/50 p-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Activity
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                    <span className="truncate text-xs font-bold text-foreground">
+                      <bdi>{m.name}</bdi>
+                    </span>
+                  </div>
+                  <HealthStatusPill status={m.healthStatus} />
+                </div>
+
+                <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-2xs text-muted-foreground tabular">
+                  <div>
+                    الأدوار المكتملة:{" "}
+                    <span className="font-semibold text-foreground">
+                      {formatNumberAr(m.responseCount)}
+                    </span>
+                  </div>
+                  <div>
+                    التخطي/الفشل:{" "}
+                    <span className="font-semibold text-foreground">
+                      {formatNumberAr(m.skipCount)}
+                      {totalAttempts > 0
+                        ? ` (${formatNumberAr(failRate)}٪)`
+                        : ""}
+                    </span>
+                  </div>
+                  <div>
+                    متوسط الرد:{" "}
+                    <span className="font-semibold text-foreground">
+                      {avgText}
+                    </span>
+                  </div>
+                  <div>
+                    زمن الرد <span dir="ltr">p95</span>:{" "}
+                    <span className="font-semibold text-foreground">
+                      {p95Text}
+                    </span>
+                  </div>
+                </div>
+
+                {m.lastActivityAt > 0 ? (
+                  <p className="mt-1 text-2xs text-muted-foreground tabular">
+                    آخر نشاط: {formatClockAr(m.lastActivityAt)}
+                  </p>
+                ) : null}
+
+                <UsagePillRow usage={m.usage} />
+              </li>
+            );
+          })}
+        </ul>
       )}
     </Section>
   );

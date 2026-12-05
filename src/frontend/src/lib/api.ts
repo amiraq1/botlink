@@ -78,6 +78,51 @@ export interface Group {
   maxTurns: number;
 }
 
+export interface UsageSummary {
+  hasTokenUsage: boolean;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  hasCostUsage: boolean;
+  costMicros: number;
+  estCostMicros: number;
+  confirmedCostMicros: number;
+  currency?: string;
+  reportedTurns: number;
+}
+
+export type MemberHealthStatus = "live" | "degraded" | "down";
+
+export interface MemberHealthView {
+  botId: BotId;
+  name: string;
+  roleTitle: string;
+  accentColor: string;
+  isMock: boolean;
+  isManaged: boolean;
+  online: boolean;
+  healthStatus: MemberHealthStatus;
+  responseCount: number;
+  skipCount: number;
+  consecutiveFailures: number;
+  lastLatencyMs: number;
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  lastActivityAt: Timestamp;
+  cooldownUntil: Timestamp;
+  cooldownReason?: string;
+  usage?: UsageSummary;
+}
+
+export interface GroupHealthReport {
+  groupId: GroupId;
+  groupName: string;
+  groupStatus: GroupStatus;
+  generatedAt: Timestamp;
+  members: Array<MemberHealthView>;
+  usage?: UsageSummary;
+}
+
 export interface GroupDetail {
   members: Array<MemberView>;
   messages: Array<Message>;
@@ -85,6 +130,7 @@ export interface GroupDetail {
   hasMore: boolean;
   skills?: Array<GroupSkill>;
   summaries?: Array<GroupSummaryEntry>;
+  usage?: UsageSummary;
 }
 
 export interface GroupSummary {
@@ -135,7 +181,10 @@ export interface MemberView {
   consecutiveFailures?: number;
   lastLatencyMs?: number;
   avgLatencyMs?: number;
+  p95LatencyMs?: number;
   responseCount?: number;
+  skipCount?: number;
+  lastActivityAt?: Timestamp;
   cooldownUntil?: Timestamp;
   cooldownReason?: string;
 }
@@ -306,6 +355,17 @@ export async function createGroup(input: CreateGroupInput): Promise<GroupId> {
   return res.id;
 }
 
+export async function getGroupHealth(
+  id: GroupId,
+): Promise<GroupHealthReport | null> {
+  try {
+    return await request<GroupHealthReport>(`/api/admin/groups/${id}/health`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 export async function sendLeaderMessage(
   groupId: GroupId,
   text: string,
@@ -395,10 +455,13 @@ export async function setSharedContext(
   groupId: GroupId,
   sharedContext: string,
 ): Promise<void> {
-  await request<{ ok: boolean }>(`/api/admin/groups/${groupId}/shared-context`, {
-    method: "PUT",
-    body: JSON.stringify({ sharedContext }),
-  });
+  await request<{ ok: boolean }>(
+    `/api/admin/groups/${groupId}/shared-context`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ sharedContext }),
+    },
+  );
 }
 
 export async function upsertGroupSkill(

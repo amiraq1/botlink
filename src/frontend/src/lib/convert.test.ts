@@ -6,7 +6,10 @@ import {
   buildAgentPrompt,
   buildToolCallPayloadExample,
   formatCooldownRemainingAr,
+  formatCostMicrosAr,
   formatLatencyAr,
+  formatTokensAr,
+  healthStatusLabelAr,
   isMemberInCooldown,
   resolveMemberRoomAccess,
   turnModeHintAr,
@@ -181,4 +184,13 @@ test("cooldown and latency helpers format Arabic status accurately", () => {
   assert.equal(formatCooldownRemainingAr(now + 45_000, now), "٤٥ث");
   assert.equal(formatCooldownRemainingAr(now + 125_000, now), "٢د ٥ث");
   assert.equal(formatLatencyAr(120), "١٢٠ م.ث");
+});
+
+test("health status and usage formatting helpers handle live, degraded, down, tokens and cost", () => {
+  assert.equal(healthStatusLabelAr("live"), "حي");
+  assert.equal(healthStatusLabelAr("degraded"), "متدهور");
+  assert.equal(healthStatusLabelAr("down"), "ساقط");
+  assert.equal(formatTokensAr(1250), "١٬٢٥٠ توكن");
+  assert.equal(formatCostMicrosAr(1500, "USD"), "0.0015 USD");
+  assert.equal(formatCostMicrosAr(250_000, "USD"), "0.25 USD");
 });
