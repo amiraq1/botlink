@@ -297,6 +297,24 @@ func recordMemberFailureTx(ctx context.Context, conn *sql.Conn, threshold, durat
 		}); err != nil {
 			return false, err
 		}
+		var gName, gStatus string
+		var gTurnSeq, gMaxTurns int64
+		if gErr := conn.QueryRowContext(ctx,
+			"SELECT name, status, turn_seq, max_turns FROM groups WHERE id = ?",
+			groupID).Scan(&gName, &gStatus, &gTurnSeq, &gMaxTurns); gErr == nil {
+			noteAlert(ctx, AlertEvent{
+				EventType:   AlertBotCooldown,
+				GroupID:     groupID,
+				GroupName:   gName,
+				GroupStatus: gStatus,
+				BotID:       botID,
+				BotName:     name,
+				Reason:      cleanReason,
+				TurnSeq:     gTurnSeq,
+				MaxTurns:    gMaxTurns,
+				OccurredAt:  nowMs,
+			})
+		}
 	}
 	noteChange(ctx, groupID)
 	return enteredCooldown, nil
@@ -438,9 +456,31 @@ func hasRoundRepliesTx(ctx context.Context, q querier, groupID, turnSeq int64) (
 	return count > 0, nil
 }
 
+func maybeNoteMaxTurnsAlert(ctx context.Context, prevStatus string, g *Group, nowMs int64) {
+	if prevStatus != "completed" && g.Status == "completed" && g.TurnSeq > g.MaxTurns {
+		noteAlert(ctx, AlertEvent{
+			EventType:   AlertGroupMaxTurnsReached,
+			GroupID:     g.ID,
+			GroupName:   g.Name,
+			GroupStatus: g.Status,
+			TurnSeq:     clampCompletedTurn(g.TurnSeq, g.MaxTurns),
+			MaxTurns:    g.MaxTurns,
+			OccurredAt:  nowMs,
+		})
+	}
+}
+
+func clampCompletedTurn(turnSeq, maxTurns int64) int64 {
+	if maxTurns > 0 && turnSeq > maxTurns {
+		return maxTurns
+	}
+	return turnSeq
+}
+
 // advanceGroupAfterBotReplyTx updates turn/round state and cancels superseded
 // pending tool calls after botID submits a reply (real, managed, or mock).
 func advanceGroupAfterBotReplyTx(ctx context.Context, conn *sql.Conn, g *Group, ms []Member, botID, content string, nowMs int64) error {
+	prevStatus := g.Status
 	g.SkipStreak = 0
 	if g.TurnMode == "parallel" {
 		g.TurnQueue = removeFromQueue(g.TurnQueue, botID)
@@ -450,9 +490,11 @@ func advanceGroupAfterBotReplyTx(ctx context.Context, conn *sql.Conn, g *Group, 
 			return cancelPendingToolCallsForBotTx(ctx, conn, g.ID, botID, nowMs)
 		}
 		advanceParallelRound(g, ms, g.TurnSeq+1, nowMs)
+		maybeNoteMaxTurnsAlert(ctx, prevStatus, g, nowMs)
 		return cancelPendingToolCallsTx(ctx, conn, g.ID, nowMs)
 	}
 	advanceAfterReplyWithContent(g, ms, content, nowMs)
+	maybeNoteMaxTurnsAlert(ctx, prevStatus, g, nowMs)
 	return cancelPendingToolCallsTx(ctx, conn, g.ID, nowMs)
 }
 
@@ -1223,6 +1265,7 @@ func (s *Store) SetMaxTurns(ctx context.Context, groupID int64, maxTurns int64, 
 		if err != nil {
 			return err
 		}
+		prevStatus := g.Status
 		g.MaxTurns = maxTurns
 		if g.TurnSeq > maxTurns {
 			if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
@@ -1231,6 +1274,7 @@ func (s *Store) SetMaxTurns(ctx context.Context, groupID int64, maxTurns int64, 
 			g.Status = "completed"
 			g.CurrentTurnBotID = nil
 			g.TurnQueue = []string{}
+			maybeNoteMaxTurnsAlert(ctx, prevStatus, g, nowMs)
 		}
 		g.UpdatedAt = nowMs
 		return s.saveGroup(ctx, conn, g)

@@ -30,6 +30,14 @@ var (
 	ErrWebhookPayloadTooLarge = errors.New("webhook response too large")
 )
 
+type webhookStatusError struct {
+	Status int
+}
+
+func (e *webhookStatusError) Error() string {
+	return fmt.Sprintf("webhook returned non-2xx status code: %d", e.Status)
+}
+
 const maxWebhookResponseSize = 64 * 1024
 
 var blockedPrefixes = []netip.Prefix{
@@ -283,7 +291,7 @@ func (c *SafeWebhookClient) Execute(ctx context.Context, req WebhookRequest) (st
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("webhook returned non-2xx status code: %d", resp.StatusCode)
+		return "", &webhookStatusError{Status: resp.StatusCode}
 	}
 
 	// Limit response body reading to maxWebhookResponseSize + 1 to detect truncation

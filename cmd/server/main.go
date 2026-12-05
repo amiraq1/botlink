@@ -176,6 +176,9 @@ func main() {
 
 	cookieSecure := os.Getenv("COOKIE_SECURE") == "1"
 	metricsToken := strings.TrimSpace(os.Getenv("METRICS_TOKEN"))
+	alertWebhookURL := strings.TrimSpace(os.Getenv("ALERT_WEBHOOK_URL"))
+	alertWebhookSecret := os.Getenv("ALERT_WEBHOOK_SECRET")
+	alertMaxRetries := server.ParseAlertMaxRetriesEnv()
 
 	srv := server.New(server.Config{
 		Addr:                   ":" + port,
@@ -192,6 +195,9 @@ func main() {
 		AgentMaxConcurrency:    agentConcurrency,
 		ProviderBaseURL:        providerBaseURL,
 		MetricsToken:           metricsToken,
+		AlertWebhookURL:        alertWebhookURL,
+		AlertWebhookSecret:     alertWebhookSecret,
+		AlertMaxRetries:        alertMaxRetries,
 		Production:             production,
 		CookieSecure:           cookieSecure,
 	}, st)

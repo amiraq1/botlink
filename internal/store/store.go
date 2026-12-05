@@ -260,6 +260,26 @@ type PrometheusMetricsSnapshot struct {
 	Bots           []PrometheusBotSnapshot
 }
 
+const (
+	AlertBotCooldown          = "bot.cooldown"
+	AlertGroupMaxTurnsReached = "group.max_turns_reached"
+)
+
+// AlertEvent describes a critical lifecycle event emitted asynchronously to an
+// optional signed operator webhook. It never contains secrets or raw chat text.
+type AlertEvent struct {
+	EventType   string `json:"eventType"`
+	GroupID     int64  `json:"groupId"`
+	GroupName   string `json:"groupName"`
+	GroupStatus string `json:"groupStatus"`
+	BotID       string `json:"botId,omitempty"`
+	BotName     string `json:"botName,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	TurnSeq     int64  `json:"turnSeq"`
+	MaxTurns    int64  `json:"maxTurns"`
+	OccurredAt  int64  `json:"occurredAt"`
+}
+
 type Message struct {
 	ID          int64  `json:"id"`
 	GroupID     int64  `json:"groupId"`
@@ -402,6 +422,7 @@ type Store struct {
 	changeMu     sync.Mutex
 	onChange     func(int64)
 	onToolCancel func([]int64)
+	onAlert      func(AlertEvent)
 
 	turnTimeoutMs      int64
 	cooldownThreshold  int64
@@ -468,6 +489,31 @@ func (s *Store) notifyToolCancels(ids []int64) {
 	s.changeMu.Unlock()
 	if fn != nil {
 		fn(append([]int64(nil), ids...))
+	}
+}
+
+// SetAlertHook registers a callback invoked after transaction COMMIT whenever
+// a critical alert event occurs (e.g. member cooldown or max_turns completion).
+func (s *Store) SetAlertHook(fn func(AlertEvent)) {
+	s.changeMu.Lock()
+	s.onAlert = fn
+	s.changeMu.Unlock()
+}
+
+func (s *Store) notifyAlerts(events []AlertEvent) {
+	if len(events) == 0 {
+		return
+	}
+	s.changeMu.Lock()
+	fn := s.onAlert
+	s.changeMu.Unlock()
+	if fn != nil {
+		for _, ev := range events {
+			if ev.Reason != "" {
+				ev.Reason = RedactSecrets(ev.Reason, nil)
+			}
+			fn(ev)
+		}
 	}
 }
 
@@ -1778,15 +1824,26 @@ func (s *Store) immediateTx(ctx context.Context, fn func(ctx context.Context, co
 	if len(changes.cancelledCalls) > 0 {
 		s.notifyToolCancels(changes.cancelledCalls)
 	}
+	if len(changes.alerts) > 0 {
+		s.notifyAlerts(changes.alerts)
+	}
 	return nil
 }
 
 type txChanges struct {
 	ids            map[int64]struct{}
 	cancelledCalls []int64
+	alerts         []AlertEvent
 }
 
 type txChangesKey struct{}
+
+// noteAlert queues an alert event for post-commit dispatch.
+func noteAlert(ctx context.Context, ev AlertEvent) {
+	if changes, ok := ctx.Value(txChangesKey{}).(*txChanges); ok {
+		changes.alerts = append(changes.alerts, ev)
+	}
+}
 
 // noteChange records a group change for post-commit notification.
 func noteChange(ctx context.Context, id int64) {
