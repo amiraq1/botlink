@@ -22,7 +22,15 @@ type rateWindow struct {
 	reset time.Time
 }
 
+// NewInMemoryRateLimiter returns the default fixed-window RateLimiter with TTL eviction.
+func NewInMemoryRateLimiter(limit int, window time.Duration, maxKeys int) RateLimiter {
+	return newWindowLimiter(limit, window, maxKeys)
+}
+
 func newWindowLimiter(limit int, window time.Duration, maxKeys int) *windowLimiter {
+	if maxKeys < 0 {
+		maxKeys = 0
+	}
 	return &windowLimiter{
 		windows:   make(map[string]*rateWindow),
 		limit:     limit,
@@ -32,20 +40,81 @@ func newWindowLimiter(limit int, window time.Duration, maxKeys int) *windowLimit
 	}
 }
 
-// allow returns whether the request is permitted and, when denied, the
+// Allow returns whether the request is permitted and, when denied, the
 // number of seconds to send in Retry-After.
-func (l *windowLimiter) allow(key string, now time.Time) (bool, int) {
+func (l *windowLimiter) Allow(key string, now time.Time) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if now.Sub(l.lastPrune) >= time.Minute || len(l.windows) > l.maxKeys {
+	if l.limit <= 0 {
+		retry := int(l.window.Seconds())
+		if retry < 1 {
+			retry = 1
+		}
+		return false, retry
+	}
+
+	w := l.windows[key]
+	if w != nil && now.Before(w.reset) {
+		if w.count >= l.limit {
+			return false, retryAfterSeconds(now, w.reset)
+		}
+		w.count++
+		return true, 0
+	}
+
+	l.pruneLocked(now, l.maxKeys)
+	w = &rateWindow{count: 1, reset: now.Add(l.window)}
+	if l.maxKeys > 0 {
+		l.windows[key] = w
+	}
+	return true, 0
+}
+
+// Check returns whether the key is currently permitted without recording a hit.
+func (l *windowLimiter) Check(key string, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.limit <= 0 {
+		retry := int(l.window.Seconds())
+		if retry < 1 {
+			retry = 1
+		}
+		return false, retry
+	}
+	w := l.windows[key]
+	if w != nil && now.Before(w.reset) && w.count >= l.limit {
+		return false, retryAfterSeconds(now, w.reset)
+	}
+	return true, 0
+}
+
+// Hit records an explicit hit (e.g. for a failed authentication or bad token attempt).
+func (l *windowLimiter) Hit(key string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	w := l.windows[key]
+	if w != nil && now.Before(w.reset) {
+		w.count++
+		return
+	}
+	l.pruneLocked(now, l.maxKeys)
+	w = &rateWindow{count: 1, reset: now.Add(l.window)}
+	if l.maxKeys > 0 {
+		l.windows[key] = w
+	}
+}
+
+func (l *windowLimiter) pruneLocked(now time.Time, maxKeys int) {
+	if now.Sub(l.lastPrune) >= time.Minute || len(l.windows) >= maxKeys {
 		for k, w := range l.windows {
-			if now.After(w.reset) {
+			if !now.Before(w.reset) {
 				delete(l.windows, k)
 			}
 		}
-		// Hard cap: evict arbitrary oldest-ish entries when every key is hot.
-		for len(l.windows) > l.maxKeys {
+		for maxKeys > 0 && len(l.windows) >= maxKeys {
 			for k := range l.windows {
 				delete(l.windows, k)
 				break
@@ -53,48 +122,12 @@ func (l *windowLimiter) allow(key string, now time.Time) (bool, int) {
 		}
 		l.lastPrune = now
 	}
-
-	w := l.windows[key]
-	if w == nil || !now.Before(w.reset) {
-		w = &rateWindow{reset: now.Add(l.window)}
-		l.windows[key] = w
-	}
-	if w.count >= l.limit {
-		retry := int(time.Until(w.reset).Seconds()) + 1
-		if retry < 1 {
-			retry = 1
-		}
-		return false, retry
-	}
-	w.count++
-	return true, 0
 }
 
-// check returns whether the key is currently permitted without recording a hit.
-func (l *windowLimiter) check(key string, now time.Time) (bool, int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	w := l.windows[key]
-	if w != nil && now.Before(w.reset) && w.count >= l.limit {
-		retry := int(time.Until(w.reset).Seconds()) + 1
-		if retry < 1 {
-			retry = 1
-		}
-		return false, retry
+func retryAfterSeconds(now, reset time.Time) int {
+	retry := int(reset.Sub(now).Seconds()) + 1
+	if retry < 1 {
+		retry = 1
 	}
-	return true, 0
-}
-
-// hit records an explicit hit (e.g. for a failed authentication or bad token attempt).
-func (l *windowLimiter) hit(key string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	w := l.windows[key]
-	if w == nil || !now.Before(w.reset) {
-		w = &rateWindow{reset: now.Add(l.window)}
-		l.windows[key] = w
-	}
-	w.count++
+	return retry
 }

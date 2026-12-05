@@ -31,7 +31,15 @@ type dueGroup struct {
 	at int64
 }
 
+// NewInMemoryTurnScheduler returns the default in-process TurnScheduler.
+func NewInMemoryTurnScheduler(st *store.Store, timeoutMs func() int64, logger *log.Logger, clock func() int64, onDueAction func(groupID int64)) TurnScheduler {
+	return newTurnScheduler(st, timeoutMs, logger, clock, onDueAction)
+}
+
 func newTurnScheduler(st *store.Store, timeoutMs func() int64, logger *log.Logger, clock func() int64, onDueAction func(groupID int64)) *turnScheduler {
+	if logger == nil {
+		logger = log.New(log.Writer(), "botlink: ", log.LstdFlags)
+	}
 	if clock == nil {
 		clock = func() int64 { return time.Now().UnixMilli() }
 	}
@@ -45,7 +53,7 @@ func newTurnScheduler(st *store.Store, timeoutMs func() int64, logger *log.Logge
 	}
 }
 
-func (t *turnScheduler) wake() {
+func (t *turnScheduler) Wake() {
 	select {
 	case t.wakeCh <- struct{}{}:
 	default:
@@ -75,7 +83,7 @@ func (t *turnScheduler) plan(ctx context.Context, now int64) ([]dueGroup, bool) 
 	return out, ok
 }
 
-func (t *turnScheduler) run(ctx context.Context) {
+func (t *turnScheduler) Run(ctx context.Context) {
 	timer := time.NewTimer(schedulerMaxWait)
 	defer timer.Stop()
 	for {

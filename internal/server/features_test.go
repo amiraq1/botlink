@@ -368,7 +368,7 @@ func TestSchedulerAppliesDueMockPromptly(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := tokenFor(t, st, id, "bot_1")
-	go srv.sched.run(ctx)
+	go srv.sched.Run(ctx)
 
 	startTurn := time.Now()
 	if accepted, err := st.SubmitBotReply(ctx, token, 1, "go", startTurn.UnixMilli()); err != nil || !accepted {

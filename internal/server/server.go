@@ -68,6 +68,15 @@ type Config struct {
 	AlertBackoffBase time.Duration
 	// AlertAllowPrivateHosts permits loopback/private webhook destinations in non-production.
 	AlertAllowPrivateHosts bool
+	// Optional pluggable implementations for testing or future external backends.
+	// When nil, default bounded in-memory implementations are used.
+	EventBroker     EventBroker
+	TurnScheduler   TurnScheduler
+	RoomGETLimiter  RateLimiter
+	RoomPOSTLimiter RateLimiter
+	RoomIPLimiter   RateLimiter
+	BadTokenLimiter RateLimiter
+	ToolCallLimiter RateLimiter
 	// Production indicates the server is running in production mode (enforcing secure cookies).
 	Production bool
 	// CookieSecure explicitly forces the Secure attribute on cookies.
@@ -113,11 +122,11 @@ type Server struct {
 	lastLoginSaturationLog time.Time
 	saturationLogMu        sync.Mutex
 
-	roomGETLimiter  *windowLimiter
-	roomPOSTLimiter *windowLimiter
-	roomIPLimiter   *windowLimiter
-	badTokenLimiter *windowLimiter
-	toolCallLimiter *windowLimiter
+	roomGETLimiter  RateLimiter
+	roomPOSTLimiter RateLimiter
+	roomIPLimiter   RateLimiter
+	badTokenLimiter RateLimiter
+	toolCallLimiter RateLimiter
 
 	webhookClient *SafeWebhookClient
 
@@ -130,8 +139,8 @@ type Server struct {
 	toolCancelsMu   sync.Mutex
 	activeToolExecs map[int64]activeToolExecution
 
-	broker       *eventBroker
-	sched        *turnScheduler
+	broker       EventBroker
+	sched        TurnScheduler
 	agentRunner  *agent.Runner
 	alerts       *AlertDispatcher
 	streamCtx    context.Context
@@ -181,17 +190,25 @@ func New(cfg Config, st *store.Store) *Server {
 		cookieSecure:       cfg.CookieSecure,
 		providerBaseURL:    providerBaseURL,
 		loginAttempt:       map[string][]time.Time{},
-		roomGETLimiter:     newWindowLimiter(60, time.Minute, 8192),
-		roomPOSTLimiter:    newWindowLimiter(10, time.Minute, 8192),
-		roomIPLimiter:      newWindowLimiter(180, time.Minute, 8192),
-		badTokenLimiter:    newWindowLimiter(15, time.Minute, 4096),
-		toolCallLimiter:    newWindowLimiter(20, time.Minute, 8192),
+		roomGETLimiter:     orRateLimiter(cfg.RoomGETLimiter, func() RateLimiter { return newWindowLimiter(60, time.Minute, 8192) }),
+		roomPOSTLimiter:    orRateLimiter(cfg.RoomPOSTLimiter, func() RateLimiter { return newWindowLimiter(10, time.Minute, 8192) }),
+		roomIPLimiter:      orRateLimiter(cfg.RoomIPLimiter, func() RateLimiter { return newWindowLimiter(180, time.Minute, 8192) }),
+		badTokenLimiter:    orRateLimiter(cfg.BadTokenLimiter, func() RateLimiter { return newWindowLimiter(15, time.Minute, 4096) }),
+		toolCallLimiter:    orRateLimiter(cfg.ToolCallLimiter, func() RateLimiter { return newWindowLimiter(20, time.Minute, 8192) }),
 		webhookClient:      NewSafeWebhookClient(AllowPrivateHostsConfig(), AllowHTTPConfig(cfg.Production), 15*time.Second),
 		activeToolExecs:    make(map[int64]activeToolExecution),
 	}
 	s.streamCtx, s.streamCancel = context.WithCancel(context.Background())
-	s.broker = newEventBroker(maxEventSubscribers, maxEventSubscribersPerGroup)
-	s.sched = newTurnScheduler(st, s.turnTimeoutMs, s.log, s.clock, nil)
+	if cfg.EventBroker != nil {
+		s.broker = cfg.EventBroker
+	} else {
+		s.broker = newEventBroker(maxEventSubscribers, maxEventSubscribersPerGroup)
+	}
+	if cfg.TurnScheduler != nil {
+		s.sched = cfg.TurnScheduler
+	} else {
+		s.sched = newTurnScheduler(st, s.turnTimeoutMs, s.log, s.clock, nil)
+	}
 	s.agentRunner = agent.NewRunner(st, agent.Config{
 		MaxConcurrency: cfg.AgentMaxConcurrency,
 		TurnTimeoutMs:  cfg.TurnTimeoutSec * 1000,
@@ -233,16 +250,23 @@ func (s *Server) Close() {
 		s.alerts.Wait()
 	}
 	if s.broker != nil {
-		s.broker.closeAll()
+		s.broker.CloseAll()
 	}
 }
 
 func (s *Server) onGroupChange(groupID int64) {
-	s.broker.publish(groupID)
-	s.sched.wake()
+	s.broker.Publish(groupID)
+	s.sched.Wake()
 	if s.agentRunner != nil {
 		s.agentRunner.Wake()
 	}
+}
+
+func orRateLimiter(custom RateLimiter, fallback func() RateLimiter) RateLimiter {
+	if custom != nil {
+		return custom
+	}
+	return fallback()
 }
 
 func (s *Server) routes() {
@@ -479,7 +503,7 @@ func tokenBucketKey(ip, token string) string {
 
 // checkIPLimit applies the global per-IP room cap before any database lookup.
 func (s *Server) checkIPLimit(w http.ResponseWriter, ip string, now time.Time) bool {
-	if ok, retry := s.roomIPLimiter.allow(ip, now); !ok {
+	if ok, retry := s.roomIPLimiter.Allow(ip, now); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 		writeError(w, http.StatusTooManyRequests, "too many requests from IP, try again later")
 		return false
@@ -497,7 +521,7 @@ func (s *Server) roomTokenRateOK(w http.ResponseWriter, r *http.Request, token s
 	if post {
 		limiter = s.roomPOSTLimiter
 	}
-	if ok, retry := limiter.allow(key, now); !ok {
+	if ok, retry := limiter.Allow(key, now); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 		writeError(w, http.StatusTooManyRequests, "too many requests, try again later")
 		return false
@@ -705,12 +729,12 @@ func (s *Server) handleRoomState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !exists {
-		if ok, retry := s.badTokenLimiter.check(ip, now); !ok {
+		if ok, retry := s.badTokenLimiter.Check(ip, now); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			writeError(w, http.StatusTooManyRequests, "too many bad token attempts, try again later")
 			return
 		}
-		s.badTokenLimiter.hit(ip, now)
+		s.badTokenLimiter.Hit(ip, now)
 		// Unknown token: JSON null, mirroring the old ?RoomState.
 		writeNull(w)
 		return
@@ -788,12 +812,12 @@ func (s *Server) handleRoomReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !exists {
-		if ok, retry := s.badTokenLimiter.check(ip, now); !ok {
+		if ok, retry := s.badTokenLimiter.Check(ip, now); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			writeError(w, http.StatusTooManyRequests, "too many bad token attempts, try again later")
 			return
 		}
-		s.badTokenLimiter.hit(ip, now)
+		s.badTokenLimiter.Hit(ip, now)
 		writeError(w, http.StatusNotFound, "member not found")
 		return
 	}
@@ -1054,7 +1078,7 @@ func (s *Server) toolCallRateOK(w http.ResponseWriter, r *http.Request, token st
 	ip := s.clientIP(r)
 	now := time.Now()
 	key := tokenBucketKey(ip, token)
-	if ok, retry := s.toolCallLimiter.allow(key, now); !ok {
+	if ok, retry := s.toolCallLimiter.Allow(key, now); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 		writeError(w, http.StatusTooManyRequests, "too many tool calls, try again later")
 		return false
@@ -1441,7 +1465,7 @@ func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request)
 // silent-bot timeouts at their exact due time) and the 15-second safety net
 // for sessions, retention and any event the scheduler missed.
 func (s *Server) StartTurnSweeper(ctx context.Context) {
-	go s.sched.run(ctx)
+	go s.sched.Run(ctx)
 	go s.agentRunner.Run(ctx)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()

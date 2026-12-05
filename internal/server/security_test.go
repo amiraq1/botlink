@@ -283,7 +283,7 @@ func TestSSELimitsAndGoroutineCleanup(t *testing.T) {
 
 	// Wait for subscriptions to be registered
 	eventually(t, 2*time.Second, 5*time.Millisecond, func() bool {
-		return srv.broker.totalSubscribers() == streamCount
+		return srv.broker.TotalSubscribers() == streamCount
 	})
 
 	// Now cancel all client streams
