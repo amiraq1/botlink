@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -63,9 +64,70 @@ func mentionsMember(text, name string) bool {
 	return newMentionMatcher(text).matches(name)
 }
 
-// nextAutoSpeaker returns the next speaker in circular order after `after`
-// (the speaker itself is skipped): the first online member; when nobody else
-// is online, simply the next member in order. Nil when there are no members.
+const latencyBucketMs = int64(10_000)
+
+func inCooldown(m Member, nowMs int64) bool {
+	return m.CooldownUntil > nowMs
+}
+
+func effectiveFailures(m Member, nowMs int64) int64 {
+	if m.CooldownUntil > 0 && nowMs >= m.CooldownUntil {
+		return 0
+	}
+	return m.ConsecutiveFailures
+}
+
+func latencyBucket(m Member) int64 {
+	if m.ResponseCount <= 0 || m.AvgLatencyMs <= 0 {
+		return 0
+	}
+	return m.AvgLatencyMs / latencyBucketMs
+}
+
+// smartCandidateBetter orders candidate speakers by availability and health:
+// non-cooldown -> online -> optional failure preference -> faster latency tier
+// (with exact average latency tie-breaking for @channel queues).
+func smartCandidateBetter(a, b Member, nowMs int64, preferZeroFailures bool) bool {
+	aCool := inCooldown(a, nowMs)
+	bCool := inCooldown(b, nowMs)
+	if aCool != bCool {
+		return !aCool
+	}
+	aOn := isOnline(a, nowMs)
+	bOn := isOnline(b, nowMs)
+	if aOn != bOn {
+		return aOn
+	}
+	if preferZeroFailures {
+		aFail := effectiveFailures(a, nowMs)
+		bFail := effectiveFailures(b, nowMs)
+		if aFail != bFail {
+			return aFail < bFail
+		}
+	}
+	aBucket := latencyBucket(a)
+	bBucket := latencyBucket(b)
+	if aBucket != bBucket {
+		return aBucket < bBucket
+	}
+	if preferZeroFailures {
+		aHas := a.ResponseCount > 0
+		bHas := b.ResponseCount > 0
+		if aHas && bHas && a.AvgLatencyMs != b.AvgLatencyMs {
+			return a.AvgLatencyMs < b.AvgLatencyMs
+		}
+		if aHas != bHas {
+			return aHas
+		}
+	}
+	return false
+}
+
+// nextAutoSpeaker returns the smartest healthy next speaker in circular order
+// after `after`: avoiding members in cooldown and preferring online, zero-error,
+// faster members while preserving circular rotation among equally healthy peers.
+// Falls back to `after` itself if all peers are in cooldown and `after` is
+// healthy & online, or strict circular fallback when everyone is unavailable.
 func nextAutoSpeaker(ms []Member, after *string, nowMs int64) *string {
 	n := len(ms)
 	if n == 0 {
@@ -84,15 +146,156 @@ func nextAutoSpeaker(ms []Member, after *string, nowMs int64) *string {
 			}
 		}
 	}
+	candidates := make([]Member, 0, n)
+	var afterMember *Member
+	var anyHealthyCandidate bool
 	for k := 0; k < n; k++ {
 		candidate := ms[(start+k)%n]
-		if candidate.BotID != afterID && isOnline(candidate, nowMs) {
-			id := candidate.BotID
-			return &id
+		if candidate.BotID == afterID {
+			c := candidate
+			afterMember = &c
+			continue
+		}
+		if !inCooldown(candidate, nowMs) {
+			anyHealthyCandidate = true
+		}
+		candidates = append(candidates, candidate)
+	}
+	if len(candidates) == 0 {
+		id := ms[start%n].BotID
+		return &id
+	}
+	if !anyHealthyCandidate && afterMember != nil && !inCooldown(*afterMember, nowMs) && isOnline(*afterMember, nowMs) {
+		id := afterMember.BotID
+		return &id
+	}
+	best := candidates[0]
+	for _, c := range candidates[1:] {
+		if anyHealthyCandidate {
+			if smartCandidateBetter(c, best, nowMs, false) {
+				best = c
+			}
+		} else {
+			if isOnline(c, nowMs) != isOnline(best, nowMs) {
+				if isOnline(c, nowMs) {
+					best = c
+				}
+			} else if c.CooldownUntil < best.CooldownUntil {
+				best = c
+			}
 		}
 	}
-	id := ms[start%n].BotID
+	id := best.BotID
 	return &id
+}
+
+func recordMemberSuccessTx(ctx context.Context, conn *sql.Conn, groupID int64, botID string, turnStartedAt, nowMs int64) error {
+	var name string
+	var avgMs, count, cooldownUntil int64
+	err := conn.QueryRowContext(ctx,
+		`SELECT name, avg_latency_ms, response_count, cooldown_until
+		 FROM bot_members WHERE group_id = ? AND bot_id = ?`,
+		groupID, botID).Scan(&name, &avgMs, &count, &cooldownUntil)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+	latency := nowMs - turnStartedAt
+	if latency < 0 {
+		latency = 0
+	}
+	newCount := count + 1
+	newAvg := ((avgMs * count) + latency) / newCount
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE bot_members
+		 SET consecutive_failures = 0,
+		     last_latency_ms = ?,
+		     avg_latency_ms = ?,
+		     response_count = ?,
+		     cooldown_until = 0,
+		     cooldown_reason = ''
+		 WHERE group_id = ? AND bot_id = ?`,
+		latency, newAvg, newCount, groupID, botID); err != nil {
+		return err
+	}
+	if cooldownUntil > nowMs {
+		if _, err := insertMessage(ctx, conn, &Message{
+			GroupID: groupID, TurnSeq: nil, SenderBotID: "system",
+			SenderName: "النظام", SenderColor: "#6B7280", Role: "bot",
+			Content: "تمت إعادة تفعيل العضو " + name + " تلقائيًا بعد استجابته.", CreatedAt: nowMs,
+		}); err != nil {
+			return err
+		}
+	}
+	noteChange(ctx, groupID)
+	return nil
+}
+
+func recordMemberFailureTx(ctx context.Context, conn *sql.Conn, threshold, durationMs, groupID int64, botID, reason string, nowMs int64) (bool, error) {
+	if threshold <= 0 {
+		threshold = DefaultCooldownThreshold
+	}
+	if durationMs <= 0 {
+		durationMs = DefaultCooldownDurationSec * 1000
+	}
+	var name string
+	var failures, prevCooldownUntil int64
+	var prevReason string
+	err := conn.QueryRowContext(ctx,
+		`SELECT name, consecutive_failures, cooldown_until, cooldown_reason
+		 FROM bot_members WHERE group_id = ? AND bot_id = ?`,
+		groupID, botID).Scan(&name, &failures, &prevCooldownUntil, &prevReason)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	if prevCooldownUntil > 0 && nowMs >= prevCooldownUntil {
+		failures = 0
+	}
+	failures++
+	nextCooldownUntil := prevCooldownUntil
+	nextReason := prevReason
+	enteredCooldown := false
+	cleanReason := capText(trimText(Sanitize(reason)), 160)
+	if cleanReason == "" {
+		cleanReason = "تعذر الاستجابة في الوقت المحدد"
+	}
+	if failures >= threshold {
+		nextCooldownUntil = nowMs + durationMs
+		nextReason = cleanReason
+		if prevCooldownUntil <= nowMs {
+			enteredCooldown = true
+		}
+	} else if prevCooldownUntil <= nowMs {
+		nextCooldownUntil = 0
+		nextReason = ""
+	}
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE bot_members
+		 SET consecutive_failures = ?, cooldown_until = ?, cooldown_reason = ?
+		 WHERE group_id = ? AND bot_id = ?`,
+		failures, nextCooldownUntil, nextReason, groupID, botID); err != nil {
+		return false, err
+	}
+	if enteredCooldown {
+		durSec := (durationMs + 999) / 1000
+		msg := "تم إدخال العضو " + name + " في فترة تهدئة تلقائية (" +
+			strconv.FormatInt(durSec, 10) + " ث) بعد " +
+			strconv.FormatInt(failures, 10) + " إخفاقات متتالية (" + cleanReason + ")."
+		if _, err := insertMessage(ctx, conn, &Message{
+			GroupID: groupID, TurnSeq: nil, SenderBotID: "system",
+			SenderName: "النظام", SenderColor: "#6B7280", Role: "bot",
+			Content: msg, CreatedAt: nowMs,
+		}); err != nil {
+			return false, err
+		}
+	}
+	noteChange(ctx, groupID)
+	return enteredCooldown, nil
 }
 
 // popQueue pops the first still-existing botId off the queue.
@@ -630,6 +833,7 @@ func (s *Store) SendLeaderMessage(ctx context.Context, groupID int64, rawText st
 				return err
 			}
 			matcher := newMentionMatcher(text)
+			channelCalled := matcher.matches("channel")
 			var mentioned []Member
 			for _, m := range ms {
 				if matcher.matches(m.Name) {
@@ -638,19 +842,56 @@ func (s *Store) SendLeaderMessage(ctx context.Context, groupID int64, rawText st
 			}
 			var chosen []Member
 			switch {
-			case len(mentioned) > 0:
+			case len(mentioned) > 0 && !channelCalled:
+				// Explicit direct @mention overrides cooldown so the admin can intentionally probe a bot.
 				chosen = mentioned
 			default:
-				var online []Member
+				var healthy []Member
 				for _, m := range ms {
-					if isOnline(m, nowMs) {
-						online = append(online, m)
+					if !inCooldown(m, nowMs) {
+						healthy = append(healthy, m)
 					}
 				}
-				if len(online) > 0 {
-					chosen = online
+				var pool []Member
+				if len(healthy) > 0 {
+					var onlineHealthy []Member
+					for _, m := range healthy {
+						if isOnline(m, nowMs) {
+							onlineHealthy = append(onlineHealthy, m)
+						}
+					}
+					if len(onlineHealthy) > 0 {
+						pool = onlineHealthy
+					} else {
+						pool = healthy
+					}
 				} else {
-					chosen = ms
+					var online []Member
+					for _, m := range ms {
+						if isOnline(m, nowMs) {
+							online = append(online, m)
+						}
+					}
+					if len(online) > 0 {
+						pool = online
+					} else {
+						pool = append([]Member(nil), ms...)
+					}
+				}
+				sort.SliceStable(pool, func(i, j int) bool {
+					return smartCandidateBetter(pool[i], pool[j], nowMs, true)
+				})
+				chosen = pool
+				if len(mentioned) > 0 {
+					seen := make(map[string]struct{}, len(chosen))
+					for _, m := range chosen {
+						seen[m.BotID] = struct{}{}
+					}
+					for _, m := range mentioned {
+						if _, ok := seen[m.BotID]; !ok {
+							chosen = append(chosen, m)
+						}
+					}
 				}
 			}
 			ids := make([]string, len(chosen))
@@ -1314,6 +1555,9 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 			SenderName: m.Name, SenderColor: m.AccentColor, Role: "bot",
 			Content: content, CreatedAt: nowMs,
 		}); err != nil {
+			return err
+		}
+		if err := recordMemberSuccessTx(ctx, conn, m.GroupID, m.BotID, g.TurnStartedAt, nowMs); err != nil {
 			return err
 		}
 		ms, err := s.loadMembersLive(ctx, conn, m.GroupID, nowMs)

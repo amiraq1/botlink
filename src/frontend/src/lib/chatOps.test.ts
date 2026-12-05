@@ -164,6 +164,53 @@ test("resolveNextSpeaker returns null in parallel mode", () => {
   assert.equal(next, null);
 });
 
+test("resolveNextSpeaker avoids cooldown members and prefers healthier faster peers in auto_round_robin", () => {
+  const now = 100_000;
+  const members = [
+    makeMember("bot_1", "Alpha", { online: true }),
+    makeMember("bot_2", "Cooling", {
+      online: true,
+      consecutiveFailures: 2,
+      cooldownUntil: now + 60_000,
+    }),
+    makeMember("bot_3", "Slow", {
+      online: true,
+      avgLatencyMs: 15_000,
+      responseCount: 2,
+    }),
+    makeMember("bot_4", "Fast", {
+      online: true,
+      avgLatencyMs: 40,
+      responseCount: 2,
+    }),
+  ];
+
+  const picked = resolveNextSpeaker(
+    makeGroup({
+      turnMode: TurnMode.auto_round_robin,
+      currentTurnBotId: "bot_1",
+      turnSeq: 2,
+      maxTurns: 10,
+    }),
+    members,
+    now,
+  );
+  assert.equal(picked?.member.botId, "bot_4");
+
+  // Once cooldown expires (> now), bot_2 is eligible again in circular order after bot_1.
+  const afterExpiry = resolveNextSpeaker(
+    makeGroup({
+      turnMode: TurnMode.auto_round_robin,
+      currentTurnBotId: "bot_1",
+      turnSeq: 3,
+      maxTurns: 10,
+    }),
+    members,
+    now + 70_000,
+  );
+  assert.equal(afterExpiry?.member.botId, "bot_2");
+});
+
 test("formatElapsedTimer formats mm:ss and hh:mm:ss cleanly", () => {
   const start = 1_700_000_000_000;
   assert.equal(formatElapsedTimer(start, start + 15_000), "00:15");

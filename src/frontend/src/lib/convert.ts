@@ -189,6 +189,35 @@ export function isMemberOnline(member: {
   return member.online || member.isMock;
 }
 
+/** True when a member is currently inside an automatic failure cooldown window. */
+export function isMemberInCooldown(
+  member: { cooldownUntil?: number },
+  nowMs = Date.now(),
+): boolean {
+  return (member.cooldownUntil ?? 0) > nowMs;
+}
+
+/** Remaining cooldown duration formatted concisely in Arabic (e.g. "٢د ١٥ث" or "٤٥ث"). */
+export function formatCooldownRemainingAr(
+  cooldownUntil: number,
+  nowMs = Date.now(),
+): string {
+  const totalSec = Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000));
+  if (totalSec <= 0) return "٠ث";
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins === 0) return `${formatNumberAr(secs)}ث`;
+  if (secs === 0) return `${formatNumberAr(mins)}د`;
+  return `${formatNumberAr(mins)}د ${formatNumberAr(secs)}ث`;
+}
+
+/** Average response latency formatted concisely in Arabic. */
+export function formatLatencyAr(latencyMs: number): string {
+  if (!Number.isFinite(latencyMs) || latencyMs <= 0) return "";
+  if (latencyMs < 1000) return `${formatNumberAr(Math.round(latencyMs))} م.ث`;
+  return `${(latencyMs / 1000).toLocaleString("ar-EG", { maximumFractionDigits: 1 })} ث`;
+}
+
 /** Arabic presence label, e.g. "٣ متصل". */
 export function onlineCountLabelAr(online: number): string {
   return `${formatNumberAr(online)} متصل`;

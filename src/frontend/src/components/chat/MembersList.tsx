@@ -16,19 +16,24 @@ import type { MemberView } from "@/lib/api";
 import {
   buildAgentPrompt,
   buildAgentUrl,
+  formatCooldownRemainingAr,
+  formatLatencyAr,
+  formatNumberAr,
+  isMemberInCooldown,
   isMemberOnline,
   resolveMemberRoomAccess,
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import {
   AlertTriangle,
+  Clock,
   Link2,
   RefreshCw,
   ScrollText,
   Trash2,
   Wrench,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const MIN_MEMBERS = 2;
 
@@ -97,6 +102,16 @@ export default function MembersList({
   );
   const [editingRoleBotId, setEditingRoleBotId] = useState<string | null>(null);
   const [roleDraft, setRoleDraft] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasCooldown = members.some((m) => (m.cooldownUntil ?? 0) > nowMs);
+
+  useEffect(() => {
+    if (!hasCooldown) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasCooldown]);
+
   const canRemove = members.length > MIN_MEMBERS;
 
   return (
@@ -104,6 +119,14 @@ export default function MembersList({
       <ul data-ocid="groupinfo.members_list" className="flex flex-col gap-3">
         {members.map((m, i) => {
           const online = isMemberOnline(m);
+          const cooling = isMemberInCooldown(m, nowMs);
+          const remaining = cooling
+            ? formatCooldownRemainingAr(m.cooldownUntil ?? 0, nowMs)
+            : "";
+          const latencyText =
+            (m.responseCount ?? 0) > 0 && (m.avgLatencyMs ?? 0) > 0
+              ? formatLatencyAr(m.avgLatencyMs ?? 0)
+              : "";
           const access = resolveMemberRoomAccess(m, managedFallback);
           const url = access.hasRoomLink ? buildAgentUrl(m.agentToken) : "";
 
@@ -140,8 +163,8 @@ export default function MembersList({
                   state={online ? "live" : "offline"}
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-1.5 truncate text-sm font-bold text-foreground">
-                    <bdi>{m.name}</bdi>
+                  <p className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-foreground">
+                    <bdi className="truncate">{m.name}</bdi>
                     {m.isMock ? (
                       <Badge tone="muted" size="sm">
                         تجريبي
@@ -150,6 +173,16 @@ export default function MembersList({
                     {access.isManaged ? (
                       <Badge tone="muted" size="sm">
                         مُدار
+                      </Badge>
+                    ) : null}
+                    {cooling ? (
+                      <Badge
+                        tone="warning"
+                        size="sm"
+                        data-ocid={`groupinfo.member_cooldown_badge.${i + 1}`}
+                      >
+                        <Clock aria-hidden="true" className="size-3" />
+                        <span>تهدئة · {remaining}</span>
                       </Badge>
                     ) : null}
                   </p>
@@ -164,21 +197,38 @@ export default function MembersList({
                       <bdi>{m.rolePrompt}</bdi>
                     </p>
                   ) : null}
-                  <p
-                    className={cn(
-                      "mt-1 flex items-center gap-1.5 text-2xs",
-                      online ? "text-success" : "text-muted-foreground",
-                    )}
-                  >
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs">
                     <span
-                      aria-hidden="true"
                       className={cn(
-                        "size-1.5 rounded-full",
-                        online ? "bg-success" : "bg-muted-foreground/50",
+                        "flex items-center gap-1.5",
+                        online ? "text-success" : "text-muted-foreground",
                       )}
-                    />
-                    {online ? "متصل الآن" : "غير متصل"}
-                  </p>
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          online ? "bg-success" : "bg-muted-foreground/50",
+                        )}
+                      />
+                      {online ? "متصل الآن" : "غير متصل"}
+                    </span>
+                    {cooling && m.cooldownReason ? (
+                      <span className="text-warning">
+                        <bdi>{m.cooldownReason}</bdi>
+                      </span>
+                    ) : null}
+                    {latencyText ? (
+                      <span className="text-muted-foreground tabular">
+                        الاستجابة: {latencyText}
+                      </span>
+                    ) : null}
+                    {(m.consecutiveFailures ?? 0) > 0 ? (
+                      <span className="text-muted-foreground tabular">
+                        إخفاقات: {formatNumberAr(m.consecutiveFailures ?? 0)}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
                 <Button
                   type="button"

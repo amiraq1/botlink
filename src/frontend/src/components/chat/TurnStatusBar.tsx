@@ -7,9 +7,11 @@ import { formatElapsedTimer, resolveNextSpeaker } from "@/lib/chatOps";
 import {
   accentClass,
   clampTurn,
+  formatCooldownRemainingAr,
   formatNumberAr,
   groupStatusLabelAr,
   groupStatusTone,
+  isMemberInCooldown,
   isMemberOnline,
   turnModeLabelAr,
 } from "@/lib/convert";
@@ -94,11 +96,12 @@ export default function TurnStatusBar({
   const current = members.find((m) => m.botId === group.currentTurnBotId);
   const turn = clampTurn(group.turnSeq, group.maxTurns);
   const badgeTone = STATUS_BADGE_TONE[groupStatusTone(group.status)];
-  const nextSpeaker = resolveNextSpeaker(group, members);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasCooldown = members.some((m) => (m.cooldownUntil ?? 0) > nowMs);
   const timerActive =
-    group.status === GroupStatus.running && group.turnStartedAt > 0;
+    (group.status === GroupStatus.running && group.turnStartedAt > 0) ||
+    hasCooldown;
 
   useEffect(() => {
     if (!timerActive) return;
@@ -107,9 +110,20 @@ export default function TurnStatusBar({
     return () => window.clearInterval(id);
   }, [timerActive]);
 
-  const elapsed = timerActive
-    ? formatElapsedTimer(group.turnStartedAt, nowMs)
-    : "";
+  const nextSpeaker = resolveNextSpeaker(group, members, nowMs);
+  const cooldownMembers = members.filter((m) => isMemberInCooldown(m, nowMs));
+  const earliestCooldown = cooldownMembers.reduce<number | null>(
+    (min, m) =>
+      min === null || (m.cooldownUntil ?? 0) < min
+        ? (m.cooldownUntil ?? 0)
+        : min,
+    null,
+  );
+
+  const elapsed =
+    group.status === GroupStatus.running && group.turnStartedAt > 0
+      ? formatElapsedTimer(group.turnStartedAt, nowMs)
+      : "";
 
   const handleSkip = () => {
     if (skipLockRef.current || skip.isPending || controls.busy) return;
@@ -122,7 +136,7 @@ export default function TurnStatusBar({
   };
 
   const meta = (
-    <div className="flex items-center gap-1.5 text-2xs">
+    <div className="flex flex-wrap items-center gap-1.5 text-2xs">
       <Badge
         data-ocid="groupchat.status_badge"
         tone={badgeTone}
@@ -144,6 +158,22 @@ export default function TurnStatusBar({
       <span className="hidden text-muted-foreground sm:inline">
         {turnModeLabelAr(group.turnMode)}
       </span>
+      {cooldownMembers.length > 0 && earliestCooldown !== null ? (
+        <Badge
+          data-ocid="groupchat.cooldown_badge"
+          tone="warning"
+          size="sm"
+        >
+          <Clock aria-hidden="true" className="size-3" />
+          <span>
+            تهدئة: <bdi>{cooldownMembers[0].name}</bdi>
+            {cooldownMembers.length > 1
+              ? ` +${formatNumberAr(cooldownMembers.length - 1)}`
+              : ""}{" "}
+            ({formatCooldownRemainingAr(earliestCooldown, nowMs)})
+          </span>
+        </Badge>
+      ) : null}
     </div>
   );
 

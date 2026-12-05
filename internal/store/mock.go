@@ -122,6 +122,9 @@ func (s *Store) processDueMockTx(ctx context.Context, conn *sql.Conn, groupID in
 			}); err != nil {
 				return err
 			}
+			if err := recordMemberSuccessTx(ctx, conn, groupID, speaker.BotID, g.TurnStartedAt, nowMs); err != nil {
+				return err
+			}
 			if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, "", nowMs); err != nil {
 				return err
 			}
@@ -152,6 +155,13 @@ func (s *Store) processDueMockTx(ctx context.Context, conn *sql.Conn, groupID in
 		SenderName: speaker.Name, SenderColor: speaker.AccentColor, Role: "bot",
 		Content: content, CreatedAt: nowMs,
 	}); err != nil {
+		return err
+	}
+	if err := recordMemberSuccessTx(ctx, conn, groupID, speaker.BotID, g.TurnStartedAt, nowMs); err != nil {
+		return err
+	}
+	ms, err = s.loadMembersLive(ctx, conn, groupID, nowMs)
+	if err != nil {
 		return err
 	}
 	if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, content, nowMs); err != nil {
@@ -353,6 +363,13 @@ func (s *Store) processExpiredTurnTx(ctx context.Context, conn *sql.Conn, groupI
 		if !hasPendingReal {
 			return nil
 		}
+		for _, id := range g.TurnQueue {
+			if m, ok := byID[id]; ok && !m.IsMock {
+				if _, err := recordMemberFailureTx(ctx, conn, s.cooldownThreshold, s.cooldownDurationMs, groupID, m.BotID, "تجاوز مهلة الرد", nowMs); err != nil {
+					return err
+				}
+			}
+		}
 		if err := cancelAgentRunsTx(ctx, conn, groupID, "turn_timeout",
 			"cancelled because the turn timed out", nowMs); err != nil {
 			return err
@@ -417,6 +434,13 @@ func (s *Store) processExpiredTurnTx(ctx context.Context, conn *sql.Conn, groupI
 		return err
 	}
 	if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+		return err
+	}
+	if _, err := recordMemberFailureTx(ctx, conn, s.cooldownThreshold, s.cooldownDurationMs, groupID, speaker.BotID, "تجاوز مهلة الرد", nowMs); err != nil {
+		return err
+	}
+	ms, err = s.loadMembersLive(ctx, conn, groupID, nowMs)
+	if err != nil {
 		return err
 	}
 

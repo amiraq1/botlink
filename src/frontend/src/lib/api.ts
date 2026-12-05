@@ -100,6 +100,12 @@ export interface MemberView {
   groupId: GroupId;
   botId: BotId;
   online: boolean;
+  consecutiveFailures?: number;
+  lastLatencyMs?: number;
+  avgLatencyMs?: number;
+  responseCount?: number;
+  cooldownUntil?: Timestamp;
+  cooldownReason?: string;
 }
 
 export interface Message {
