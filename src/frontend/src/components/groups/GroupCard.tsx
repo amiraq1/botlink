@@ -23,6 +23,7 @@ import {
   Repeat,
   Users,
 } from "lucide-react";
+import { memo } from "react";
 
 const TONE: Record<
   StatusTone,
@@ -95,7 +96,7 @@ function MemberAvatarStack({ memberCount }: { memberCount: number }) {
   );
 }
 
-export default function GroupCard({
+function GroupCard({
   group,
   position,
 }: {
@@ -130,7 +131,7 @@ export default function GroupCard({
                   to="/admin/g/$id"
                   params={{ id: group.id.toString() }}
                   data-ocid={`${ocid}.open_link`}
-                  className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
+                  className="inline-flex min-h-6 items-center rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring/60"
                 >
                   {group.name}
                 </Link>
@@ -179,15 +180,17 @@ export default function GroupCard({
           aria-valuemax={total}
           aria-valuenow={turn}
           aria-label={`تقدم الأدوار ${turnProgressText(turn, total)}`}
-          className="h-1.5 overflow-hidden rounded-full bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="-my-1.5 flex h-6 items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-slow ease-out",
-              BAR[statusTone],
-            )}
-            style={{ width: `${pct}%` }}
-          />
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+            <div
+              className={cn(
+                "h-full rounded-full transition-[width] duration-slow ease-out",
+                BAR[statusTone],
+              )}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
         </div>
       </div>
 
@@ -232,3 +235,5 @@ export default function GroupCard({
 function turnProgressText(turn: number, total: number): string {
   return `الدور ${formatNumberAr(turn)} من ${formatNumberAr(total)}`;
 }
+
+export default memo(GroupCard);

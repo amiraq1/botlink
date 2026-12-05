@@ -103,14 +103,14 @@ export default function Composer({
                 ? "انتهت المحادثة ولا يمكن إرسال رسائل"
                 : "اكتب رسالة للفريق أو استخدم @اسم_البوت…"
             }
-            className="h-10 min-w-0 flex-1 bg-transparent px-3 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
+            className="h-11 min-w-0 flex-1 bg-transparent px-3 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
           />
           <button
             type="submit"
             data-ocid="groupchat.send_button"
             disabled={!canSend}
             aria-label="إرسال الرسالة"
-            className="inline-flex size-10 shrink-0 items-center justify-center gap-2 rounded-full bg-primary text-sm font-bold text-primary-foreground transition-[background-color,opacity] duration-fast hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-4"
+            className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary text-sm font-bold text-primary-foreground transition-[background-color,opacity] duration-fast hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-4"
           >
             <span className="hidden sm:inline">
               {send.isPending ? "جارٍ الإرسال…" : "إرسال"}

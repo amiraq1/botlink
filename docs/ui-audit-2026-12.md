@@ -75,7 +75,7 @@
 | `UI-009` | إنشاء مجموعة وإضافة عضو (`CreateGroupCard.tsx`, `BotsBuilder.tsx`, `BotRow.tsx`, `AddMemberForm.tsx`) | الكل | `S2` | `FIXED` (أُصلحت لوحة الإنشاء في المرحلة 2 و`AddMemberForm.tsx` في المرحلة 3) | كُبّر صندوق `groupinfo.member_mock_checkbox` في `AddMemberForm.tsx` إلى `size-6` (`24×24px`) بعد إصلاح أزرار لوحة الإنشاء في المرحلة 2. | المرحلة 2 / 3 / 6 |
 | `UI-010` | إنشاء مجموعة (`CreateGroupCard.tsx`) | `320×640` | `S2` | `FIXED` (المرحلة 2 — `agent/ui-phase-2`) | أُضيف `block` إلى `<label>` فوق حقل `الحد الأقصى للأدوار` (`turnsLabelStackedAbove: true` في `CreateGroupCard.tsx`) فلم يعد النص يتلاصق مع الحقل على `320px` (`docs/ui-audit/phase2/create-group-validation-320x640.webp`). | المرحلة 2 |
 | `UI-011` | الشريط العلوي للمحادثة (`ChatTopBar.tsx`) | `320×640` | `S3` | `FIXED` (المرحلة 3 — `agent/ui-phase-3`) | ضُبط تخطيط `ChatTopBar.tsx` ليبقى `sticky top-0` مع فواصل أنظف على `320px` (`topbarVisibleInViewport: true`, `overflowPx: 0` في `docs/ui-audit/phase3/group-chat-320x640.webp`). | المرحلة 3 |
-| `UI-012` | التلميحات (`tooltip.tsx`) | الكل | `S3` | `VERIFIED` | عناصر التلميح المخفية (`pointer-events-none absolute left-1/2 z-50 w-max`) في شريط المحادثة تتجاوز حدود العرض يمينًا (`right: 1463` على `1440px`, `right: 421` على `390px`, `right: 351` على `320px`). | المرحلة 3 / 6 |
+| `UI-012` | التلميحات (`tooltip.tsx`, `ChatTopBar.tsx`) | الكل | `S3` | `FIXED` (المرحلة 6 — `agent/ui-phase-6`) | أُضيفت خاصية `align` (`start`/`end`/`center`) إلى `Tooltip` (`tooltip.tsx`) ووضع `side="bottom"` مع `align="start"` على زر العودة و`align="end"` على أزرار التحكم والمعلومات في `ChatTopBar.tsx`، فأصبحت `tooltipOverflows = []` عبر كل المقاسات الأربعة (`320`–`1440`). | المرحلة 3 / 6 |
 | `UI-013` | قائمة المجموعات (`GroupCard.tsx`) | الكل | `S3` | `FIXED` (المرحلة 1 — عرض `#id`؛ تنظيف بيانات الإنتاج: `OWNER-DECISION`) | عند وجود مجموعتين بالاسم نفسه («فريق البوتات») تُعرض كل صفوف الـAPI كما هي دون إخفاء مع تمييز كل بطاقة بوسم `#id` (`GroupCard.tsx`، `#١` و`#٢` في `docs/ui-audit/phase1/groups-list-1440x900.webp` و`320x640.webp`). تم التحقق من `useAdminQueries.ts` و`GroupsList.tsx` (`key={group.id.toString()}`): لا يوجد أي تكرار في طبقة العرض؛ وأي تكرار فعلي في الإنتاج ناتج عن صفّين في قاعدة البيانات (`OWNER-DECISION`). | المرحلة 1 |
 | `UI-014` | تسجيل الدخول (`AdminGate.tsx`) | الكل | `S3` | `FIXED` (المرحلة 5 — `agent/ui-phase-5`) | أُضيف `<label htmlFor="admin-password">` وحارس `submittingRef`، وفُصل خطأ المصادقة (`401`/`403` -> «كلمة المرور غير صحيحة. حاول مرة أخرى.») عن أخطاء الخادم والشبكة (`502`/network -> «تعذّر الاتصال بالخادم. تحقق من الشبكة ثم أعد المحاولة.»)، كما حُوّل `LoadingPanel` إلى `<output aria-label={label} aria-live="polite">` (`docs/ui-audit/phase5/`). | المرحلة 5 |
 
@@ -227,5 +227,29 @@
 - `pnpm build`: `exit 0`
 - `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`exit 0`)؛ و`go test -race ./...` يُفحص على Linux CI لغياب `gcc` محليًا.
 - التحقق بالمتصفح (`12` لقطة في `docs/ui-audit/phase5/` عبر `1440×900`, `390×844`, `320×640`): `overflowPx = 0`، `axeViolations = []`، `pageErrors = []`.
+
+## 11. ملخص المرحلة 6 (`ui-phase-6`) — الأداء والوصولية والتوافق مع الهاتف (`WCAG 2.2 AA`)
+
+### أ. التحسينات المنفذة
+- **التلميحات (`tooltip.tsx` و`ChatTopBar.tsx` — إغلاق `UI-012`):** إضافة محاذاة منطقية `align?: "center" | "start" | "end"` في `tooltip.tsx` وضبط تلميحات الشريط العلوي (`side="bottom"`, `align="start"` لزر العودة و`align="end"` لزرَي التحكم والمعلومات)، ما أنهى تجاوز حدود العرض أفقيًا ورأسيًا (`tooltipOverflows = []` في كل الشاشات والعروض).
+- **أهداف اللمس والأداء (`GroupCard.tsx`, `Composer.tsx`, `MessageBubble.tsx`):**
+  - تغليف `GroupCard` بـ `memo` (على غرار `MessageBubble` المموّه مسبقًا) لتقليل إعادة الرسم عند تحديث قائمة المجموعات أو الفلاتر، وتوسيع منطقة شريط التقدم القابل للتركيز ورابط البطاقة إلى حد اللمس `>= 24×24px` (`smallTargets = []` عبر جميع الشاشات والمقاسات).
+  - رفع حقل وزر إرسال `Composer` إلى `h-11 min-w-11` (`44×44px`).
+- **التمرير وعدم حجب التركيز (`index.css` — WCAG `2.4.11`):** إضافة `scroll-padding-block: 1rem` على `.scrollbar-thin` والتحقق من التنقل بـ `Tab`/`Shift+Tab`/`Escape` عبر المقاسات الأربعة (`obscuredCount = 0`).
+
+### ب. مقارنة حجم الحزمة بالمرحلة 0 (`pnpm build`)
+| الفئة | المرحلة 0 (خام / gzip) | المرحلة 6 (خام / gzip) | الفرق عن المرحلة 0 (gzip) |
+| :--- | ---: | ---: | ---: |
+| **JS** | 536,395 / 162,980 B | 556,587 / 167,959 B | +4,979 B (+3.05% — ضمن حد `<= 171,129 B`) |
+| **CSS** | 57,949 / 11,347 B | 60,303 / 11,612 B | +265 B (+2.34%) |
+| **الإجمالي** | **594,344 / 174,327 B** | **616,890 / 179,571 B** | **+5,244 B (+3.01%)** |
+| `AgentRoomPage` | 8,854 / 3,114 B (`BWMkC_lV`) | 10,562 / 3,482 B (`BPhCbFdL`) | مطابقة `innerText` 100% (`diffLines = []`) |
+
+### ج. نتائج الفحوصات عبر المقاسات الأربعة (`320×640`, `390×844`, `768×1024`, `1440×900`)
+- `biome check` على الملفات الخمسة المعدّلة (`Checked 5 files in 52ms. No fixes applied.`)، `pnpm typecheck` (`exit 0`)، `pnpm test` (`13/13` pass)، `pnpm build` (`exit 0`).
+- `gofmt -l cmd internal`: فارغ؛ `go vet ./...`: `exit 0`؛ `go test ./...`: نجاح الحزم السبع (`go test -race ./...` على Linux CI).
+- **Playwright + `@axe-core/playwright` (`24` فحص شاشة×عرض و`10` لقطات `.webp` تحت `docs/ui-audit/phase6/`):**
+  - `overflowPx = 0` (`24/24`)، `smallTargets = []` (`24/24`)، `tooltipOverflows = []` (`24/24`)، `axeViolations = []` (`24/24`)، `obscuredCount = 0`، `exactInnerTextMatch = true`، `consoleErrors = []`، `pageErrors = []`.
+
 
 
