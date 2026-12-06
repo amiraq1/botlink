@@ -171,6 +171,7 @@ func TestLoginRateLimitAcrossIPv6ProxyConnections(t *testing.T) {
 		t.Fatalf("11th login over IPv6 proxy status = %d; want 429", rec.Code)
 	}
 }
+
 // TestTrustedProxyHeadersWithIPv6Peers keeps the trust boundary intact:
 // bracketed IPv6 peers must be recognised as loopback proxies, while remote
 // IPv6 peers must never have their forwarding headers believed.
