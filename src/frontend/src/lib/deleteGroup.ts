@@ -73,8 +73,10 @@ export function createDeleteGroupController(
       state = { target: null, pending: false, error: null };
     },
     confirm: async () => {
-      if (!canConfirmGroupDelete({ ...state, inFlight })) return false;
-      const targetId = state.target.id;
+      const target = state.target;
+      if (!target) return false;
+      if (!canConfirmGroupDelete({ ...state, target, inFlight })) return false;
+      const targetId = target.id;
       inFlight = true;
       state = { ...state, pending: true, error: null };
       try {

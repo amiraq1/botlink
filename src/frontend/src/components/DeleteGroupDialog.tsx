@@ -162,9 +162,11 @@ export function DeleteGroupDialog({
 
   const handleConfirm = async (event: React.MouseEvent) => {
     event.preventDefault();
+    const t = target;
+    if (!t) return;
     if (
       !canConfirmGroupDelete({
-        target,
+        target: t,
         pending: deleteGroup.isPending,
         inFlight: deletingRef.current,
       })
@@ -174,9 +176,9 @@ export function DeleteGroupDialog({
     deletingRef.current = true;
     setError(null);
     try {
-      await deleteGroup.mutateAsync(target.id);
+      await deleteGroup.mutateAsync(t.id);
       onOpenChange(false);
-      onDeleted?.(target.id);
+      onDeleted?.(t.id);
     } catch {
       setError(DELETE_GROUP_ERROR_MESSAGE);
     } finally {
