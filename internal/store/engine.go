@@ -538,13 +538,6 @@ func isReviewApproval(content string) bool {
 	return reviewApproveRe.MatchString(content)
 }
 
-// advanceAfterReply is the group state after the current speaker has
-// delivered a reply (real or mock): turnSeq increments and the next speaker
-// / status is chosen according to the turn mode.
-func advanceAfterReply(g *Group, ms []Member, nowMs int64) {
-	advanceAfterReplyWithContent(g, ms, "", nowMs)
-}
-
 func advanceAfterReplyWithContent(g *Group, ms []Member, content string, nowMs int64) {
 	newSeq := g.TurnSeq + 1
 	g.TurnEpoch++ // a new turn assignment

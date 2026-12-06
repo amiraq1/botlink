@@ -411,10 +411,14 @@ export default function MembersList({
                   }}
                   className="mt-3 space-y-2 border-t border-border-subtle pt-3"
                 >
-                  <label className="block text-2xs font-semibold text-muted-foreground">
+                  <label
+                    htmlFor={`role-prompt-${m.botId}`}
+                    className="block text-2xs font-semibold text-muted-foreground"
+                  >
                     تعليمات الدور للبوت (تسري من الدور التالي دون إعادة تشغيل)
                   </label>
                   <textarea
+                    id={`role-prompt-${m.botId}`}
                     value={roleDraft}
                     onChange={(e) => setRoleDraft(e.target.value)}
                     maxLength={1000}

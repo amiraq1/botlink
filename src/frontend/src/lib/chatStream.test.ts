@@ -119,11 +119,17 @@ test("buildStreamItems groups parallel round messages under parallel round divid
   const items = buildStreamItems(msgs, 2, TurnMode.parallel);
   assert.equal(items[0].kind, "date_divider");
   assert.equal(items[1].kind, "round_divider");
-  assert.equal(items[1].kind === "round_divider" && items[1].label, "الجولة المتوازية ١");
+  assert.equal(
+    items[1].kind === "round_divider" && items[1].label,
+    "الجولة المتوازية ١",
+  );
   assert.equal(items[2].kind, "message");
   assert.equal(items[3].kind, "message");
   assert.equal(items[4].kind, "round_divider");
-  assert.equal(items[4].kind === "round_divider" && items[4].label, "الجولة المتوازية ٢");
+  assert.equal(
+    items[4].kind === "round_divider" && items[4].label,
+    "الجولة المتوازية ٢",
+  );
   assert.equal(items[5].kind, "message");
 });
 

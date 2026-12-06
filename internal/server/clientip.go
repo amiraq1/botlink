@@ -88,16 +88,21 @@ func (s *Server) trustedPeer(r *http.Request) bool {
 }
 
 // clientIP resolves the client IP.
-// If CLIENT_IP_HEADER is configured, client identity is taken strictly from
-// that header. When unset or the header is absent, it falls back to the direct
-// connection address.
+// If CLIENT_IP_HEADER is configured, client identity is taken from that header,
+// but only when the connection comes from a trusted proxy (TRUSTED_PROXIES), or
+// when the platform guarantees every request passes through its edge
+// (clientIPHeaderTrustAlways, set for Railway). A direct caller can therefore no
+// longer pick its own identity by sending the header. Otherwise, or when the
+// header is absent or unparseable, the direct connection address is used.
 func (s *Server) clientIP(r *http.Request) string {
 	peer := normalizeIP(r.RemoteAddr)
 
 	if s.clientIPHeader != "" {
-		if raw := r.Header.Get(s.clientIPHeader); raw != "" {
-			if ip := normalizeIP(raw); ip != nil {
-				return ip.String()
+		if s.clientIPHeaderTrustAlways || ipInNets(peer, s.trustedProxies) {
+			if raw := r.Header.Get(s.clientIPHeader); raw != "" {
+				if ip := normalizeIP(raw); ip != nil {
+					return ip.String()
+				}
 			}
 		}
 		if peer == nil {

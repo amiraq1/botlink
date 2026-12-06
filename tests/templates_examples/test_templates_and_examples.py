@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import hmac
 import importlib.util
 import json
 from pathlib import Path
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -222,8 +225,12 @@ class TemplatesAndExamplesTests(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 captured["auth"] = self.headers.get("X-Webhook-Token", "")
+                captured["sig_header"] = self.headers.get("X-Botlink-Signature", "")
                 captured["sig_valid"] = wh_mod.verify_signature(
-                    raw, self.headers.get("X-Botlink-Signature", ""), secret
+                    raw,
+                    self.headers.get("X-Botlink-Signature", ""),
+                    self.headers.get("X-Botlink-Timestamp", ""),
+                    secret,
                 )
                 captured["body"] = json.loads(raw.decode("utf-8"))
                 resp = json.dumps({"reply": "Webhook accepted turn"}).encode("utf-8")
@@ -249,7 +256,8 @@ class TemplatesAndExamplesTests(unittest.TestCase):
             self.assertEqual(reply, "Webhook accepted turn")
             self.assertEqual(captured["auth"], "tok-header-abc")
             self.assertTrue(captured["sig_valid"])
-            self.assertFalse(wh_mod.verify_signature(b"tampered", "sha256=bad", secret))
+            self.assertTrue(str(captured["sig_header"]).startswith("hmac-sha256="))
+            self.assertFalse(wh_mod.verify_signature(b"tampered", "hmac-sha256=bad", "1", secret))
         finally:
             receiver.shutdown()
             receiver.server_close()
@@ -305,6 +313,36 @@ class TemplatesAndExamplesTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, 401)
             exc.exception.close()
 
+            # Old body-only signature format -> 401
+            legacy = "sha256=" + hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
+            legacy_req = urllib.request.Request(
+                inbound_url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer in-tok",
+                    "X-Botlink-Signature": legacy,
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(legacy_req, timeout=5.0)
+            self.assertEqual(exc.exception.code, 401)
+            exc.exception.close()
+
+            # Correct signature but a stale timestamp (replay) -> 401
+            stale = wh_mod.signature_headers(payload, secret, now_ms=int(time.time() * 1000) - 3_600_000)
+            stale_req = urllib.request.Request(
+                inbound_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": "Bearer in-tok", **stale},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(stale_req, timeout=5.0)
+            self.assertEqual(exc.exception.code, 401)
+            exc.exception.close()
+
             # Valid signature -> 200 accepted:true
             good_req = urllib.request.Request(
                 inbound_url,
@@ -312,7 +350,7 @@ class TemplatesAndExamplesTests(unittest.TestCase):
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": "Bearer in-tok",
-                    "X-Botlink-Signature": wh_mod.sign_payload(payload, secret),
+                    **wh_mod.signature_headers(payload, secret),
                 },
                 method="POST",
             )
@@ -324,6 +362,32 @@ class TemplatesAndExamplesTests(unittest.TestCase):
             inbound.server_close()
             mock_bl.shutdown()
             mock_bl.server_close()
+
+
+    def test_generic_webhook_signature_matches_server_scheme(self) -> None:
+        wh_mod = _load_module("templates/generic-webhook/bot.py", "tpl_webhook_sig")
+        body = b'{"a":1}'
+        # Known answer produced by the Go server's SafeWebhookClient for this secret,
+        # timestamp and body: HMAC-SHA256(secret, "<ts>.<body>").
+        ts = 1765000000000
+        expected = "hmac-sha256=db79bbc174b17bfdb044c49481d70e861d3bb903ad4deabdf2a6fb79b49300ed"
+        self.assertEqual(wh_mod.sign_payload(body, "vector-secret", ts), expected)
+        self.assertTrue(wh_mod.verify_signature(body, expected, str(ts), "vector-secret", now_ms=ts))
+        # Inside the window (299 s) passes; outside (301 s) fails, in both directions.
+        self.assertTrue(wh_mod.verify_signature(body, expected, str(ts), "vector-secret", now_ms=ts + 299_000))
+        self.assertFalse(wh_mod.verify_signature(body, expected, str(ts), "vector-secret", now_ms=ts + 301_000))
+        self.assertFalse(wh_mod.verify_signature(body, expected, str(ts), "vector-secret", now_ms=ts - 301_000))
+        # Tampering with body, timestamp, secret or prefix fails.
+        self.assertFalse(wh_mod.verify_signature(b'{"a":2}', expected, str(ts), "vector-secret", now_ms=ts))
+        self.assertFalse(wh_mod.verify_signature(body, expected, str(ts + 1), "vector-secret", now_ms=ts))
+        self.assertFalse(wh_mod.verify_signature(body, expected, str(ts), "other-secret", now_ms=ts))
+        self.assertFalse(wh_mod.verify_signature(body, expected.replace("hmac-sha256=", "sha256="), str(ts), "vector-secret", now_ms=ts))
+        self.assertFalse(wh_mod.verify_signature(body, expected, "not-a-number", "vector-secret", now_ms=ts))
+        self.assertFalse(wh_mod.verify_signature(body, expected, "", "vector-secret", now_ms=ts))
+        self.assertFalse(wh_mod.verify_signature(body, expected, "\u0661" * 13, "vector-secret", now_ms=ts))
+        # signature_headers produces both headers consistently.
+        hdrs = wh_mod.signature_headers(body, "vector-secret", now_ms=ts)
+        self.assertEqual(hdrs, {"X-Botlink-Timestamp": str(ts), "X-Botlink-Signature": expected})
 
 
 if __name__ == "__main__":

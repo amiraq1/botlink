@@ -13,7 +13,10 @@ test("botAvatarUrl resolves known bots case-insensitively and falls back to null
 
 test("resolveBotRoleIconKind maps roles and known bots deterministically", () => {
   assert.equal(resolveBotRoleIconKind("Alpha", "محلل بيانات"), "bot");
-  assert.equal(resolveBotRoleIconKind("Nabd", "الأخبار والتحديثات"), "activity");
+  assert.equal(
+    resolveBotRoleIconKind("Nabd", "الأخبار والتحديثات"),
+    "activity",
+  );
   assert.equal(resolveBotRoleIconKind("Cika", "مطور برمجيات"), "code");
   assert.equal(resolveBotRoleIconKind("Muse", "أفكار وإبداع"), "sparkles");
   assert.equal(resolveBotRoleIconKind("Custom", "باحث مصادر"), "search");

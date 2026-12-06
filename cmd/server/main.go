@@ -85,6 +85,16 @@ func main() {
 	if os.Getenv("RAILWAY_ENVIRONMENT") != "" && clientIPHeader == "" {
 		logger.Println("WARNING: running on Railway (RAILWAY_ENVIRONMENT is set) but CLIENT_IP_HEADER is not set. Set CLIENT_IP_HEADER=X-Real-IP so real client IPs can be determined accurately.")
 	}
+	// CLIENT_IP_HEADER is honoured only from TRUSTED_PROXIES peers. Railway's edge
+	// always overwrites X-Real-IP and its proxy addresses are not published, so on
+	// Railway (and only there, unless TRUSTED_PROXIES is given) the header is
+	// trusted from any peer, as before. Requests via *.railway.internal bypass
+	// that edge; keep the service private if you rely on this.
+	clientIPHeaderTrustAlways := clientIPHeader != "" &&
+		os.Getenv("RAILWAY_ENVIRONMENT") != "" && strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")) == ""
+	if clientIPHeader != "" && !clientIPHeaderTrustAlways && strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")) == "" {
+		logger.Printf("WARNING: CLIENT_IP_HEADER=%s is accepted only from TRUSTED_PROXIES (default: loopback). Set TRUSTED_PROXIES to your proxy's address range.", clientIPHeader)
+	}
 
 	if raw := os.Getenv("MAX_TURNS_LIMIT"); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 1 {
@@ -190,25 +200,26 @@ func main() {
 	alertMaxRetries := server.ParseAlertMaxRetriesEnv()
 
 	srv := server.New(server.Config{
-		Addr:                   ":" + port,
-		DBPath:                 dbPath,
-		FrontendDistDir:        frontendDir,
-		AdminPassword:          adminPassword,
-		SessionSecret:          secret,
-		SessionSecretEphemeral: ephemeral,
-		ClientIPHeader:         clientIPHeader,
-		TrustedProxyHeader:     trustedHeader,
-		TrustedProxies:         trustedProxies,
-		TrustHeaderAlways:      trustAlways,
-		TurnTimeoutSec:         turnTimeoutSec,
-		AgentMaxConcurrency:    agentConcurrency,
-		ProviderBaseURL:        providerBaseURL,
-		MetricsToken:           metricsToken,
-		AlertWebhookURL:        alertWebhookURL,
-		AlertWebhookSecret:     alertWebhookSecret,
-		AlertMaxRetries:        alertMaxRetries,
-		Production:             production,
-		CookieSecure:           cookieSecure,
+		Addr:                      ":" + port,
+		DBPath:                    dbPath,
+		FrontendDistDir:           frontendDir,
+		AdminPassword:             adminPassword,
+		SessionSecret:             secret,
+		SessionSecretEphemeral:    ephemeral,
+		ClientIPHeader:            clientIPHeader,
+		ClientIPHeaderTrustAlways: clientIPHeaderTrustAlways,
+		TrustedProxyHeader:        trustedHeader,
+		TrustedProxies:            trustedProxies,
+		TrustHeaderAlways:         trustAlways,
+		TurnTimeoutSec:            turnTimeoutSec,
+		AgentMaxConcurrency:       agentConcurrency,
+		ProviderBaseURL:           providerBaseURL,
+		MetricsToken:              metricsToken,
+		AlertWebhookURL:           alertWebhookURL,
+		AlertWebhookSecret:        alertWebhookSecret,
+		AlertMaxRetries:           alertMaxRetries,
+		Production:                production,
+		CookieSecure:              cookieSecure,
 	}, st)
 	st.SetTurnTimeout(turnTimeoutSec)
 
@@ -257,6 +268,23 @@ func deriveDevTokenKey(secret []byte) []byte {
 	return hExpand.Sum(nil)
 }
 
+// placeholderAdminPasswords are example values published in this repository
+// (.env.example, README). They are refused in production.
+var placeholderAdminPasswords = []string{
+	"change-me-to-a-strong-password",
+	"change-me-local-admin-pass",
+}
+
+func isPlaceholderAdminPassword(pw string) bool {
+	pw = strings.TrimSpace(pw)
+	for _, p := range placeholderAdminPasswords {
+		if strings.EqualFold(pw, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveConfig(secretStr, tokenKeyStr, adminPassword string, production, devMode bool) (secret []byte, tokenKey []byte, ephemeral bool, err error) {
 	if production && devMode {
 		return nil, nil, false, errors.New("BOTLINK_DEV cannot be enabled in production environment")
@@ -297,6 +325,8 @@ func resolveConfig(secretStr, tokenKeyStr, adminPassword string, production, dev
 		}
 	} else if production && len(adminPassword) < 16 {
 		return nil, nil, false, errors.New("ADMIN_PASSWORD must be at least 16 characters in production")
+	} else if production && isPlaceholderAdminPassword(adminPassword) {
+		return nil, nil, false, errors.New("ADMIN_PASSWORD is the example value from .env.example; generate a strong one (e.g. openssl rand -base64 24)")
 	}
 
 	return secret, tokenKey, ephemeral, nil

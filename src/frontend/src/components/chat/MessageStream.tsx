@@ -3,7 +3,13 @@ import GroupIntroCard from "@/components/chat/GroupIntroCard";
 import MessageBubble from "@/components/chat/MessageBubble";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { type GroupDetail, GroupStatus, type Message, type MessageId, TurnMode } from "@/lib/api";
+import {
+  type GroupDetail,
+  GroupStatus,
+  type Message,
+  type MessageId,
+  TurnMode,
+} from "@/lib/api";
 import { buildStreamItems } from "@/lib/chatStream";
 import { isMemberOnline } from "@/lib/convert";
 import { ArrowDown, Info, MessageCircle, SearchX } from "lucide-react";

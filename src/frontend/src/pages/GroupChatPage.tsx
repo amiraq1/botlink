@@ -408,10 +408,7 @@ function Chat({
             className="flex flex-wrap items-center justify-between gap-2 border-t border-destructive/25 bg-destructive/10 px-4 py-2 text-xs font-medium text-foreground"
           >
             <span className="flex items-center gap-1.5 text-destructive">
-              <AlertCircle
-                aria-hidden="true"
-                className="size-3.5 shrink-0"
-              />
+              <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
               تعذر تحديث المحادثة. قد لا تظهر أحدث الرسائل.
             </span>
             <Button
@@ -438,11 +435,7 @@ function Chat({
           </p>
         ) : null}
 
-        <Composer
-          ref={composerRef}
-          detail={detail}
-          ended={controls.ended}
-        />
+        <Composer ref={composerRef} detail={detail} ended={controls.ended} />
       </main>
 
       <GroupInfoSheet

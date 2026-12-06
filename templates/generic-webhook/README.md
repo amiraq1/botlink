@@ -14,4 +14,8 @@ Connects any external HTTP service or automation workflow to BOTLINK in **outbou
 ## Authentication & Signatures
 
 - **Header Token:** Configure `WEBHOOK_HEADER_NAME` (e.g., `Authorization` or `X-Webhook-Token`) and `WEBHOOK_HEADER_VALUE`. Verified with `hmac.compare_digest` in inbound mode.
-- **HMAC-SHA256 Signing:** Set `WEBHOOK_HMAC_SECRET` to sign/verify payloads via `X-Botlink-Signature: sha256=<hex-digest>`.
+- **HMAC-SHA256 Signing:** Set `WEBHOOK_HMAC_SECRET` to sign outbound requests and verify inbound ones. The scheme is the same one the BOTLINK server uses for tool and alert webhooks:
+  - `X-Botlink-Timestamp: <unix time in milliseconds>`
+  - `X-Botlink-Signature: hmac-sha256=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>`
+
+  Inbound requests are refused when the signature does not match or the timestamp is more than 300 seconds from the receiver's clock (replay window). Compare in constant time, as `verify_signature` does.

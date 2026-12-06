@@ -1,10 +1,7 @@
 import BotAvatar from "@/components/chat/BotAvatar";
 import { writeClipboard } from "@/components/chat/CopyButton";
 import { type Message, type MessageId, MessageRole } from "@/lib/api";
-import {
-  type BotRoleIconKind,
-  resolveBotRoleIconKind,
-} from "@/lib/botAssets";
+import { type BotRoleIconKind, resolveBotRoleIconKind } from "@/lib/botAssets";
 import {
   type FormattedBlock,
   parseInlineCode,

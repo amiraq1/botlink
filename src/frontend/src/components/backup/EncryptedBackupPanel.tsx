@@ -147,7 +147,8 @@ export default function EncryptedBackupPanel() {
               className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-foreground-secondary"
             >
               <KeyRound aria-hidden="true" className="size-3.5" />
-              عبارة المرور للتشفير ({formatNumberAr(MIN_PASSPHRASE_CHARS)} حرفاً على الأقل)
+              عبارة المرور للتشفير ({formatNumberAr(MIN_PASSPHRASE_CHARS)} حرفاً
+              على الأقل)
             </label>
             <input
               id="backup-export-passphrase"
@@ -164,8 +165,9 @@ export default function EncryptedBackupPanel() {
               className="admin-input min-h-11 w-full px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
             />
             <p className="mt-1 text-2xs text-muted-foreground tabular">
-              {formatNumberAr(exportLen)} / {formatNumberAr(MIN_PASSPHRASE_CHARS)} حد أدنى ·
-              لا تُحفظ عبارة المرور في المتصفح أو الخادم.
+              {formatNumberAr(exportLen)} /{" "}
+              {formatNumberAr(MIN_PASSPHRASE_CHARS)} حد أدنى · لا تُحفظ عبارة
+              المرور في المتصفح أو الخادم.
             </p>
           </div>
 
@@ -272,7 +274,9 @@ export default function EncryptedBackupPanel() {
             className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-destructive/40 bg-destructive/15 px-5 text-sm font-bold text-destructive transition-colors hover:bg-destructive/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
           >
             <Upload aria-hidden="true" className="size-4" />
-            {restoreBusy ? "جارٍ فك التشفير والاستعادة..." : "استعادة من ملف .botlink"}
+            {restoreBusy
+              ? "جارٍ فك التشفير والاستعادة..."
+              : "استعادة من ملف .botlink"}
           </button>
 
           {restoreError ? (
@@ -290,7 +294,8 @@ export default function EncryptedBackupPanel() {
               data-ocid="backup.restore_success_state"
               className="block rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-300 tabular"
             >
-              تمت الاستعادة بنجاح: {formatNumberAr(restoreResult.groupsRestored)} مجموعة ·{" "}
+              تمت الاستعادة بنجاح:{" "}
+              {formatNumberAr(restoreResult.groupsRestored)} مجموعة ·{" "}
               {formatNumberAr(restoreResult.membersRestored)} عضو ·{" "}
               {formatNumberAr(restoreResult.messagesRestored)} رسالة.
             </output>
@@ -310,8 +315,8 @@ export default function EncryptedBackupPanel() {
               تأكيد استعادة النسخة الاحتياطية
             </AlertDialogTitle>
             <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
-              ستستبدل هذه العملية جميع المجموعات والرسائل والأعضاء الحاليين بمحتوى
-              ملف النسخة الاحتياطية{" "}
+              ستستبدل هذه العملية جميع المجموعات والرسائل والأعضاء الحاليين
+              بمحتوى ملف النسخة الاحتياطية{" "}
               <span className="font-semibold text-foreground">
                 {restoreFile?.name ?? ".botlink"}
               </span>

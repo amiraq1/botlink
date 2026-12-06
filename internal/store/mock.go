@@ -43,40 +43,6 @@ func mockText(speaker Member, last *Message, turn int64) string {
 	}
 }
 
-// dueMockSpeaker finds a mock speaker whose delay has elapsed. It is used
-// both inside the write transaction and by read-only pollers, so a GET can
-// avoid taking a write lock unless a reply is actually due.
-func dueMockSpeaker(ctx context.Context, q querier, groupID, nowMs int64) (*Group, *Member, error) {
-	g, err := loadGroup(ctx, q, groupID)
-	if err != nil {
-		if err == ErrNotFound {
-			return nil, nil, nil
-		}
-		return nil, nil, err
-	}
-	if g.Status != "running" || g.CurrentTurnBotID == nil {
-		return nil, nil, nil
-	}
-	ms, err := loadMembersLite(ctx, q, groupID)
-	if err != nil {
-		return nil, nil, err
-	}
-	var speaker *Member
-	for i := range ms {
-		if ms[i].BotID == *g.CurrentTurnBotID {
-			speaker = &ms[i]
-			break
-		}
-	}
-	if speaker == nil || !speaker.IsMock {
-		return nil, nil, nil
-	}
-	if nowMs-g.TurnStartedAt < g.MockDelaySec*1000 {
-		return nil, nil, nil
-	}
-	return g, speaker, nil
-}
-
 // processDueMockTx applies due mock replies for one group: if an active
 // speaker is a mock past mockDelaySec, it posts the mock message(s) and
 // advances the turn/round. No-op otherwise.

@@ -50,9 +50,7 @@ function buildStatusLineText(detail: GroupDetail): string {
 
   if (group.status === GroupStatus.running) {
     if (group.turnMode === TurnMode.parallel) {
-      const pending = members.filter((m) =>
-        group.turnQueue.includes(m.botId),
-      );
+      const pending = members.filter((m) => group.turnQueue.includes(m.botId));
       if (pending.length > 0) {
         const names = pending.map((m) => m.name).join("، ");
         return `${prefix} • جولة متوازية (${names})`;
@@ -201,7 +199,11 @@ export default function ChatTopBar({
             </Tooltip>
 
             <div ref={menuWrapRef} className="relative">
-              <Tooltip label="خيارات المجموعة والتحكم" side="bottom" align="end">
+              <Tooltip
+                label="خيارات المجموعة والتحكم"
+                side="bottom"
+                align="end"
+              >
                 <button
                   type="button"
                   data-ocid="groupchat.more_menu_button"

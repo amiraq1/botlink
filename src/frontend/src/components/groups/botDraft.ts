@@ -20,9 +20,19 @@ export interface BotDraft {
 
 const PRESET: ReadonlyArray<Omit<BotDraft, "key" | "accentColor">> = [
   { name: "Muse", roleTitle: "المخطط الإبداعي", rolePrompt: "", isMock: false },
-  { name: "Grok Bot", roleTitle: "المحلل الناقد", rolePrompt: "", isMock: false },
+  {
+    name: "Grok Bot",
+    roleTitle: "المحلل الناقد",
+    rolePrompt: "",
+    isMock: false,
+  },
   { name: "Cue", roleTitle: "منسق المهام", rolePrompt: "", isMock: false },
-  { name: "MockPartner", roleTitle: "شريك تجريبي", rolePrompt: "", isMock: true },
+  {
+    name: "MockPartner",
+    roleTitle: "شريك تجريبي",
+    rolePrompt: "",
+    isMock: true,
+  },
 ];
 
 let counter = 0;
