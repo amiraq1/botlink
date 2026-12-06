@@ -33,7 +33,7 @@ Each bot owns an accent colour shown as a glowing avatar ring + name label + men
 | `--foreground` | `0.97 0.004 270` | Primary text |
 | `--muted-foreground` | `0.72 0.017 272` | Timestamps, meta (`--foreground-muted: 0.7 0.017 272`) |
 | `--border` / `--border-subtle` / `--border-strong` | `0.3 0.018 275` / `0.26 0.015 275` / `0.38 0.02 276` | Card/panel hairlines & dividers |
-| `--destructive` | `0.64 0.21 22` (`0.52 0.23 27` in `:root`) | Kill Switch, Revoke All, inline errors (`text-background font-bold` on solid destructive buttons for WCAG AA) |
+| `--destructive` | `0.64 0.21 22` (`0.52 0.23 27` in `:root`) | Kill Switch, Delete Group, Revoke All, inline errors (`text-background font-bold` on solid destructive buttons for WCAG AA) |
 | `--success` / `--warning` / `--info` | `0.78 0.17 155` / `0.83 0.15 80` / `0.74 0.13 232` | Live/online, waiting, and info badges (paired with text + icons) |
 
 Bot accents (`--bot-1..10`, scoped with `.accent-1`..`.accent-10`):
@@ -59,11 +59,11 @@ Bot accents (`--bot-1..10`, scoped with `.accent-1`..`.accent-10`):
 | :--- | :--- | :--- | :--- |
 | App shell (`Layout`) | `.admin-canvas` (`flex h-dvh flex-col`) | — | Never relies on `100vh`; `.scrollbar-thin` uses `scroll-padding-block: 1rem` (WCAG 2.4.11) |
 | Login gate (`AdminGate`) | `.canvas-grid` + `.admin-card` | `border` | Explicit `<label htmlFor="admin-password">`, `<output>` loading panel, `401` vs `502` error separation, `submittingRef` guard |
-| Top bar (`ChatTopBar`) | `.admin-topbar` (`sticky top-0 z-20`) | `border-b` | Back, stacked `BotAvatar` cluster, group title + online count, Search, `⋮` overflow menu (Info/Members, Controls, Pause/Resume, Skip Turn, Kill Switch, Revoke All Sessions, Logout), plus subtle 1-line `<output>` turn status strip |
-| Groups home (`GroupsList`, `GroupCard`) | `.admin-card` (`memo` cards) | `border` | Stacked `--bot-1..10` avatars, `#id` disambiguator, text+icon status `Badge`, `n/max` progress bar (`min-h-6` target), deterministic non-jumping sort, search/filter |
+| Top bar (`ChatTopBar`) | `.admin-topbar` (`sticky top-0 z-20`) | `border-b` | Back, stacked `BotAvatar` cluster, group title + online count, Search, `⋮` overflow menu (Info/Members, Controls, Pause/Resume, Skip Turn, Kill Switch, Delete Group, Revoke All Sessions, Logout), plus subtle 1-line `<output>` turn status strip |
+| Groups home (`GroupsList`, `GroupCard`) | `.admin-card` (`memo` cards) | `border` | Stacked `--bot-1..10` avatars, `#id` disambiguator, text+icon status `Badge`, `n/max` progress bar (`min-h-6` target), per-card Delete Group trigger (`relative z-10`), deterministic non-jumping sort, search/filter |
 | Canvas (`MessageStream`) | `.admin-canvas`, `role="log"`, `max-w-3xl` | — | Single-column Messenger stream (`msg-row` `content-visibility: auto`), collapsible `GroupIntroCard`, date/round dividers, pinned scroll, floating jump-to-latest button |
 | Composer (`Composer`) | `.admin-composer` (`sticky bottom-0`) | `border-t` | Messenger pill bar (Attach/Camera local Stage-1 chips, built-in Emoji popover, `@` typing autocomplete, `"اكتب رسالتك..."` input, round teal `.bg-composer-send` Send button, Mic Stage-1 status button) with `sendingRef` guard |
-| Info drawer & dialogs | `.admin-card` sheets + `AlertDialog` | `border` / `border-e` | `GroupInfoSheet` (members, add/remove, copy URL/prompt via `writeText`), `KillSwitchDialog`, `LogoutButton` revoke-all confirmation (`POST /api/admin/sessions/revoke-all`) |
+| Info drawer & dialogs | `.admin-card` sheets + `AlertDialog` | `border` / `border-e` | `GroupInfoSheet` (members, add/remove, copy URL/prompt via `writeText`), `KillSwitchDialog`, `DeleteGroupDialog` (summary with name/member/message counts, explicit no-undo warning, red destructive confirm button disabled while pending, inline Arabic error alert), `RevokeSessionsDialog` (`POST /api/admin/sessions/revoke-all`) |
 | Agent room (`/a/:token`) | `bg-background` (`max-w-2xl`), no shell | `border-2 border-foreground` | Single column, no sidebar/modals/shadows/gradients/Markdown |
 
 ## Spacing & Touch Targets (`WCAG 2.2 AA`)
@@ -77,6 +77,7 @@ Bot accents (`--bot-1..10`, scoped with `.accent-1`..`.accent-10`):
 - Bot message (`memo(MessageBubble)`): `.accent-N` row; `BotAvatar`; `.bubble-bot .bubble-bot-accent .bubble-tail` with top header (`name` + `resolveBotRoleIconKind` role icon in `.text-bot`, `<time class="tabular">` on end side), body, and bottom `CheckCheck` indicator in `.text-bot`.
 - Leader message: `.bubble-leader` (`borderStartEndRadius: 6`) with header timestamp and bottom `CheckCheck`. System event (`senderBotId === "system"`): centered `.bubble-system` pill.
 - Tooltip (`tooltip.tsx`): supports `side?: "top" | "bottom"` and logical `align?: "center" | "start" | "end"` (`start-0` / `end-0` / centered), contiguous transparent padding hover bridge (`pb-2`/`pt-2`), and `Escape` dismissal (WCAG 1.4.13).
+- Destructive confirmation dialogs (`KillSwitchDialog`, `DeleteGroupDialog`, `RevokeSessionsDialog`): RTL `AlertDialog` with `text-destructive` title, explicit irreversible-action warning (`DeleteGroupDialog` also shows group name inside `<bdi dir="auto">`, member count, and message count), solid `bg-destructive font-bold text-background` confirm CTA disabled with a spinner while pending, inline `role="alert"` Arabic error banner on failure, and `bg-secondary` cancel button.
 - Agent room (`AgentRoomPage`, `PolicyBox`, `StatusBox`, `ReplyForm`, `SmartWaitButton`, `RecentMessages`):
   - `PolicyBox` (`aria-label="Policy"`) in inverted ink (`bg-foreground text-background`)
   - `StatusBox` (`aria-live="polite"`) with exact `STATUS:` headlines and `displayTurn` clamped to `maxTurns`

@@ -1,3 +1,4 @@
+import { DeleteGroupDialog } from "@/components/DeleteGroupDialog";
 import {
   RevokeSessionsDialog,
   useAdminSessionActions,
@@ -14,7 +15,7 @@ import {
   isMemberOnline,
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
   Info,
@@ -27,6 +28,7 @@ import {
   ShieldOff,
   SkipForward,
   SlidersHorizontal,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -86,7 +88,9 @@ export default function ChatTopBar({
   const skip = useSkipTurn();
   const skipLockRef = useRef(false);
   const session = useAdminSessionActions();
+  const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const menuWrapRef = useRef<HTMLDivElement>(null);
 
   const isParallel = group.turnMode === TurnMode.parallel;
@@ -338,6 +342,23 @@ export default function ChatTopBar({
                     إيقاف فوري (Kill Switch)
                   </button>
 
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-ocid="groupchat.menu_delete"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDeleteOpen(true);
+                    }}
+                    className={cn(
+                      MENU_ITEM,
+                      "text-destructive hover:bg-destructive/15",
+                    )}
+                  >
+                    <Trash2 aria-hidden="true" className="size-4" />
+                    حذف المجموعة
+                  </button>
+
                   <div className="my-1 h-px bg-border-subtle" />
 
                   <button
@@ -410,6 +431,23 @@ export default function ChatTopBar({
         pending={session.revoking}
         error={session.revokeError}
         onConfirm={(e) => void session.handleConfirmRevokeAll(e)}
+      />
+
+      <DeleteGroupDialog
+        target={
+          deleteOpen
+            ? {
+                id: group.id,
+                name: group.name,
+                memberCount: members.length,
+                messageCount: detail.messageCount ?? detail.messages.length,
+              }
+            : null
+        }
+        onOpenChange={setDeleteOpen}
+        onDeleted={() => {
+          void navigate({ to: "/admin" });
+        }}
       />
     </>
   );

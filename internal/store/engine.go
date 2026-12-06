@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -734,7 +735,8 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		`SELECT g.id, g.name, g.description, g.topic, g.status, g.turn_mode,
 		        g.turn_seq, g.max_turns, g.created_at, g.updated_at,
 		        COUNT(m.bot_id) AS member_count,
-		        COALESCE(SUM(CASE WHEN m.is_mock = 1 OR ?1 - m.last_seen_at <= ?2 THEN 1 ELSE 0 END), 0) AS online_count
+		        COALESCE(SUM(CASE WHEN m.is_mock = 1 OR ?1 - m.last_seen_at <= ?2 THEN 1 ELSE 0 END), 0) AS online_count,
+		        (SELECT COUNT(*) FROM messages msg WHERE msg.group_id = g.id) AS message_count
 		 FROM groups g
 		 LEFT JOIN bot_members m ON m.group_id = g.id
 		 GROUP BY g.id
@@ -748,7 +750,7 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		var g GroupSummary
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.Status, &g.TurnMode,
 			&g.TurnSeq, &g.MaxTurns, &g.CreatedAt, &g.UpdatedAt,
-			&g.MemberCount, &g.OnlineCount); err != nil {
+			&g.MemberCount, &g.OnlineCount, &g.MessageCount); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -825,6 +827,11 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 	if err != nil {
 		return nil, err
 	}
+	var messageCount int64
+	if err := s.readExec().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM messages WHERE group_id = ?", id).Scan(&messageCount); err != nil {
+		return nil, err
+	}
 	skills, err := loadGroupSkills(ctx, s.readExec(), id)
 	if err != nil {
 		return nil, err
@@ -844,8 +851,9 @@ func (s *Store) GetGroupDetailPaged(ctx context.Context, id, nowMs, beforeID, af
 	}
 	return &GroupDetail{
 		Group: *g, Members: members, Messages: msgs,
-		HasMore: len(msgs) >= int(limit),
-		Skills:  skills, Summaries: summaries,
+		MessageCount: messageCount,
+		HasMore:      len(msgs) >= int(limit),
+		Skills:       skills, Summaries: summaries,
 		Usage: groupUsage,
 	}, nil
 }
@@ -1140,6 +1148,56 @@ func (s *Store) StopGroup(ctx context.Context, groupID int64, nowMs int64) error
 		g.UpdatedAt = nowMs
 		return s.saveGroup(ctx, conn, g)
 	})
+}
+
+// DeleteGroup permanently deletes a group and all of its dependent records.
+// Open managed-agent runs and pending tool calls are cancelled in the same
+// transaction before any rows are removed so in-flight work cannot linger.
+func (s *Store) DeleteGroup(ctx context.Context, groupID int64) error {
+	nowMs := time.Now().UnixMilli()
+	if err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
+		if _, err := loadGroup(ctx, conn, groupID); err != nil {
+			return err
+		}
+		if err := cancelAgentRunsTx(ctx, conn, groupID, "cancelled",
+			"cancelled because the group was deleted", nowMs); err != nil {
+			return err
+		}
+		if err := cancelPendingToolCallsTx(ctx, conn, groupID, nowMs); err != nil {
+			return err
+		}
+		// Delete child tables explicitly in dependency order: SQLite schemas for
+		// bot_members and messages do not declare ON DELETE CASCADE.
+		for _, q := range []string{
+			"DELETE FROM room_usage_records WHERE group_id = ?",
+			"DELETE FROM tool_calls WHERE group_id = ?",
+			"DELETE FROM agent_runs WHERE group_id = ?",
+			"DELETE FROM member_tools WHERE group_id = ?",
+			"DELETE FROM managed_agents WHERE group_id = ?",
+			"DELETE FROM group_skills WHERE group_id = ?",
+			"DELETE FROM group_summaries WHERE group_id = ?",
+			"DELETE FROM messages WHERE group_id = ?",
+			"DELETE FROM bot_members WHERE group_id = ?",
+		} {
+			if _, err := conn.ExecContext(ctx, q, groupID); err != nil {
+				return err
+			}
+		}
+		res, err := conn.ExecContext(ctx, "DELETE FROM groups WHERE id = ?", groupID)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return ErrNotFound
+		}
+		noteChange(ctx, groupID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	s.clearGroupPresence(groupID)
+	return nil
 }
 
 func (s *Store) SetTurnMode(ctx context.Context, groupID int64, mode string, nowMs int64) error {

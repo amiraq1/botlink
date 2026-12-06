@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { Tooltip } from "@/components/ui/tooltip";
 import { GroupStatus, type GroupSummary, TurnMode } from "@/lib/api";
 import {
   type StatusTone,
@@ -23,6 +24,7 @@ import {
   OctagonX,
   Pause,
   Repeat,
+  Trash2,
   Users,
 } from "lucide-react";
 import { memo } from "react";
@@ -101,9 +103,11 @@ function MemberAvatarStack({ memberCount }: { memberCount: number }) {
 function GroupCard({
   group,
   position,
+  onDelete,
 }: {
   group: GroupSummary;
   position: number;
+  onDelete?: (group: GroupSummary) => void;
 }) {
   const statusTone = groupStatusTone(group.status);
   const meta = TONE[statusTone];
@@ -228,14 +232,29 @@ function GroupCard({
         <span className="text-2xs text-muted-foreground">
           آخر نشاط {formatListTimeAr(group.updatedAt || group.createdAt)}
         </span>
-        <span
-          data-ocid={`${ocid}.open_button`}
-          aria-hidden="true"
-          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-secondary px-3.5 text-xs font-semibold text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground"
-        >
-          فتح المحادثة
-          <ArrowLeft aria-hidden="true" className="size-3.5" />
-        </span>
+        <div className="flex items-center gap-2">
+          {onDelete ? (
+            <Tooltip label="حذف المجموعة" side="top" align="end">
+              <button
+                type="button"
+                data-ocid={`${ocid}.delete_button`}
+                aria-label={`حذف المجموعة ${group.name}`}
+                onClick={() => onDelete(group)}
+                className="relative z-10 flex size-9 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-secondary/70 text-muted-foreground transition-colors duration-fast hover:border-destructive/50 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              >
+                <Trash2 aria-hidden="true" className="size-4" />
+              </button>
+            </Tooltip>
+          ) : null}
+          <span
+            data-ocid={`${ocid}.open_button`}
+            aria-hidden="true"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-secondary px-3.5 text-xs font-semibold text-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground"
+          >
+            فتح المحادثة
+            <ArrowLeft aria-hidden="true" className="size-3.5" />
+          </span>
+        </div>
       </div>
     </li>
   );

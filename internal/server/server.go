@@ -289,6 +289,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/groups", s.requireAdmin(s.handleListGroups))
 	s.mux.HandleFunc("POST /api/admin/groups", s.requireAdmin(s.handleCreateGroup))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}", s.requireAdmin(s.handleGetGroup))
+	s.mux.HandleFunc("DELETE /api/admin/groups/{id}", s.requireAdmin(s.handleDeleteGroup))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/health", s.requireAdmin(s.handleGetGroupHealth))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events.jsonl", s.requireAdmin(s.handleExportGroupEventsJSONL))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events", s.requireAdmin(s.handleGroupEvents))
@@ -950,7 +951,7 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 			d.Usage.HasTokenUsage, d.Usage.PromptTokens, d.Usage.CompletionTokens, d.Usage.TotalTokens,
 			d.Usage.HasCostUsage, d.Usage.CostMicros, d.Usage.ReportedTurns, d.Usage.Currency)
 	}
-	fmt.Fprintf(&b, "%t|%d|%d|%d|", d.HasMore, len(d.Messages), len(d.Skills), len(d.Summaries))
+	fmt.Fprintf(&b, "%t|%d|%d|%d|%d|", d.HasMore, d.MessageCount, len(d.Messages), len(d.Skills), len(d.Summaries))
 	for _, sk := range d.Skills {
 		fmt.Fprintf(&b, "%d:%d:%s|", sk.ID, sk.UpdatedAt, sk.Name)
 	}
@@ -1103,6 +1104,20 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	s.groupAction(w, r, s.store.StopGroup, s.cancelGroupAgentRuns)
+}
+
+func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	if err := s.store.DeleteGroup(r.Context(), id); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	s.cancelGroupAgentRuns(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleSetTurnMode(w http.ResponseWriter, r *http.Request) {
