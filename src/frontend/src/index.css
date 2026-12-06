@@ -206,6 +206,20 @@
     border: 1px solid oklch(var(--border) / 0.7);
     box-shadow: var(--shadow-xs);
   }
+  .bubble-bot-accent {
+    border-color: oklch(var(--bot-accent) / 0.34);
+    background-image: linear-gradient(
+      oklch(var(--bot-accent) / 0.06),
+      oklch(var(--bot-accent) / 0.06)
+    );
+  }
+  .bg-composer-send {
+    background-color: oklch(var(--composer-send));
+    color: oklch(var(--composer-send-foreground));
+  }
+  .bg-composer-send:hover:not(:disabled) {
+    background-color: oklch(var(--composer-send) / 0.88);
+  }
   /* Long streams (up to 500 messages): skip layout/paint for offscreen rows. */
   .msg-row {
     content-visibility: auto;

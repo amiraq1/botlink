@@ -1,5 +1,7 @@
+import { botAvatarUrl } from "@/lib/botAssets";
 import { accentClass, initialOf } from "@/lib/convert";
 import { cn } from "@/lib/utils";
+import { useState } from "react";
 
 interface BotAvatarProps {
   name: string;
@@ -17,8 +19,9 @@ const SIZES = {
 } as const;
 
 /**
- * Circular avatar with the bot's initial, tinted by its accent colour (a hash
- * of the name when no known palette colour is stored).
+ * Circular bot avatar tinted by its accent colour ring. Uses the bundled 3D
+ * avatar portrait when registered in `botAvatarUrl`, and falls back cleanly to
+ * the bot's initial letter when absent or on load failure.
  */
 export default function BotAvatar({
   name,
@@ -27,6 +30,10 @@ export default function BotAvatar({
   state = "idle",
   className,
 }: BotAvatarProps) {
+  const avatarSrc = botAvatarUrl(name);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const showImage = avatarSrc !== null && failedSrc !== avatarSrc;
+
   return (
     <span
       role="img"
@@ -35,12 +42,22 @@ export default function BotAvatar({
         accentClass(accentColor, name),
         state === "offline" ? "avatar-ring-offline" : "avatar-ring",
         state === "live" && "avatar-ring-live",
-        "flex shrink-0 items-center justify-center bg-bot-soft font-bold text-bot",
+        "flex shrink-0 items-center justify-center overflow-hidden bg-bot-soft font-bold text-bot",
         SIZES[size],
         className,
       )}
     >
-      <span aria-hidden="true">{initialOf(name)}</span>
+      {showImage ? (
+        <img
+          src={avatarSrc}
+          alt=""
+          aria-hidden="true"
+          onError={() => setFailedSrc(avatarSrc)}
+          className="size-full rounded-full object-cover"
+        />
+      ) : (
+        <span aria-hidden="true">{initialOf(name)}</span>
+      )}
     </span>
   );
 }

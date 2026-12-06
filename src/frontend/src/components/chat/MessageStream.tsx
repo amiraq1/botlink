@@ -27,7 +27,7 @@ function TypingBubble({
         accentColor={accentColor}
         size="md"
         state={online ? "live" : "idle"}
-        className="mt-5"
+        className="mt-1"
       />
       <div className="flex flex-col gap-1">
         <span className="px-1 text-xs font-bold text-muted-foreground">
@@ -138,6 +138,17 @@ export default function MessageStream({
     [visibleMessages, detail.members.length, detail.group.turnMode],
   );
 
+  const memberMetaById = useMemo(
+    () =>
+      new Map(
+        detail.members.map((m) => [
+          m.botId,
+          { roleTitle: m.roleTitle, online: isMemberOnline(m) },
+        ]),
+      ),
+    [detail.members],
+  );
+
   const mentionMembers = useMemo(
     () =>
       detail.members.map((m) => ({
@@ -174,9 +185,7 @@ export default function MessageStream({
         className="scrollbar-thin h-full overflow-y-auto overscroll-contain"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-3 py-4 md:px-6">
-          {!filterActive ? (
-            <GroupIntroCard detail={detail} onOpenInfo={onOpenInfo} />
-          ) : null}
+          {!filterActive ? <GroupIntroCard detail={detail} /> : null}
           {items.length === 0 ? (
             filterActive ? (
               <EmptyState
@@ -252,6 +261,7 @@ export default function MessageStream({
                   </div>
                 );
               }
+              const senderMeta = memberMetaById.get(item.message.senderBotId);
               return (
                 <MessageBubble
                   key={item.key}
@@ -259,6 +269,8 @@ export default function MessageStream({
                   index={item.index}
                   grouped={item.grouped}
                   members={mentionMembers}
+                  senderRoleTitle={senderMeta?.roleTitle}
+                  senderOnline={senderMeta?.online ?? false}
                   highlighted={highlightedIds?.has(item.message.id) ?? false}
                   isSearchMatch={activeMatchId === item.message.id}
                   searchQuery={searchQuery}

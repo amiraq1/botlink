@@ -133,6 +133,8 @@
   --bubble-bot-foreground: 0.16 0.01 262;
   --bubble-leader: 0.52 0.21 285;
   --bubble-leader-foreground: 0.99 0 0;
+  --composer-send: 0.56 0.13 190;
+  --composer-send-foreground: 0.99 0 0;
 
   /* Per-bot accents (avatar rings, name labels, mention chips) */
   --bot-1: 0.66 0.18 262;
@@ -225,6 +227,8 @@
   --bubble-bot-foreground: 0.96 0.005 270;
   --bubble-leader: 0.55 0.17 286;
   --bubble-leader-foreground: 0.99 0 0;
+  --composer-send: 0.64 0.135 190;
+  --composer-send-foreground: 0.99 0 0;
 
   --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.4);
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.45), 0 1px 0 0 rgb(255 255 255 / 0.035)
