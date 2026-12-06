@@ -6,7 +6,7 @@
 #
 # Manual usage:
 #   1. cp .env.example .env   # then set ADMIN_PASSWORD, SESSION_SECRET, TOKEN_ENCRYPTION_KEY
-#   2. docker compose up -d   # pulls ghcr.io/amiraq1/botlink:0.4.1 (or add --build for local build)
+#   2. docker compose up -d   # pulls ghcr.io/amiraq1/botlink:0.4.2 (or add --build for local build)
 #      -> app on http://127.0.0.1:8080 (API + frontend, DB in ./data)
 #      The port is published on loopback only (HOST_BIND=127.0.0.1). Set HOST_BIND=0.0.0.0
 #      only if you really want direct access from other machines, and then put TLS in front.
@@ -23,7 +23,7 @@
 
 services:
   botlink:
-    image: ${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:0.4.1}
+    image: ${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:0.4.2}
     build: .
     env_file:
       - .env
