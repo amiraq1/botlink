@@ -115,9 +115,8 @@ type Server struct {
 	cookieSecure       bool
 
 	loginMu      sync.Mutex
-	loginWaiters int
-	loginEvalMu  sync.Mutex
 	loginAttempt map[string][]time.Time
+	loginGlobal  []time.Time
 	loginPruneAt time.Time
 
 	lastLoginSaturationLog time.Time
@@ -534,25 +533,41 @@ func (s *Server) roomTokenRateOK(w http.ResponseWriter, r *http.Request, token s
 }
 
 const (
-	// loginAttemptLimit is the per-IP attempt budget inside the window.
+	// loginAttemptLimit is the per-IP budget of login attempts that fail (or are
+	// still being evaluated) inside loginWindow. Successful logins and requests
+	// that never reach the password check (bad JSON) are refunded, so they do not
+	// use up the budget of a shared address.
 	loginAttemptLimit = 10
+	// loginGlobalLimit caps failed or in-flight login attempts across all clients
+	// per window. 60 a minute is about one wrong guess per second, the throughput
+	// of the former serialized check, and it also bounds how many requests can
+	// sit in the failure delay at once.
+	loginGlobalLimit = 60
+	// loginWindow is the sliding window of both budgets.
+	loginWindow = time.Minute
 	// maxLoginAttemptKeys bounds the number of tracked source IPs so a stream
 	// of unique addresses cannot grow the map without limit.
 	maxLoginAttemptKeys = 8192
 	// loginPruneInterval bounds how often the whole map is swept.
 	loginPruneInterval = time.Minute
+	// loginFailureDelay slows down a wrong password. It is served after the
+	// attempt is recorded and without holding any lock, so it never queues
+	// other logins behind it.
+	loginFailureDelay = time.Second
 )
 
-// loginAllowed is a basic per-IP rate limit: 10 attempts per minute. The map is
-// swept periodically and hard-capped, because pruning only the requesting IP
-// would let inactive keys of other clients accumulate forever.
+// loginAllowed reserves one attempt in the per-IP budget (10 per minute). The
+// reservation is kept when the password turns out to be wrong and returned with
+// loginRefund otherwise. The map is swept periodically and hard-capped, because
+// pruning only the requesting IP would let inactive keys of other clients
+// accumulate forever.
 func (s *Server) loginAllowed(ip string, now time.Time) bool {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 
 	s.pruneLoginAttemptsLocked(now, false)
 
-	windowStart := now.Add(-time.Minute)
+	windowStart := now.Add(-loginWindow)
 	attempts := s.loginAttempt[ip]
 	kept := attempts[:0]
 	for _, t := range attempts {
@@ -581,6 +596,67 @@ func (s *Server) loginAllowed(ip string, now time.Time) bool {
 	return true
 }
 
+// loginRefund returns one reservation made by loginAllowed.
+func (s *Server) loginRefund(ip string) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	a := s.loginAttempt[ip]
+	switch {
+	case len(a) == 0:
+	case len(a) == 1:
+		delete(s.loginAttempt, ip)
+	default:
+		s.loginAttempt[ip] = a[:len(a)-1]
+	}
+}
+
+// loginRetryAfter returns the seconds until the oldest counted attempt of ip leaves the window.
+func (s *Server) loginRetryAfter(ip string, now time.Time) int {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if a := s.loginAttempt[ip]; len(a) > 0 {
+		return retryAfterSeconds(now, a[0].Add(loginWindow))
+	}
+	return 1
+}
+
+// loginGlobalAllowed reserves one attempt in the server-wide budget.
+func (s *Server) loginGlobalAllowed(now time.Time) bool {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	windowStart := now.Add(-loginWindow)
+	kept := s.loginGlobal[:0]
+	for _, t := range s.loginGlobal {
+		if t.After(windowStart) {
+			kept = append(kept, t)
+		}
+	}
+	s.loginGlobal = kept
+	if len(s.loginGlobal) >= loginGlobalLimit {
+		return false
+	}
+	s.loginGlobal = append(s.loginGlobal, now)
+	return true
+}
+
+// loginGlobalRefund returns one reservation made by loginGlobalAllowed.
+func (s *Server) loginGlobalRefund() {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if n := len(s.loginGlobal); n > 0 {
+		s.loginGlobal = s.loginGlobal[:n-1]
+	}
+}
+
+func (s *Server) loginGlobalRetryAfter(now time.Time) int {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if len(s.loginGlobal) > 0 {
+		return retryAfterSeconds(now, s.loginGlobal[0].Add(loginWindow))
+	}
+	return 1
+}
+
 // pruneLoginAttemptsLocked drops buckets whose newest attempt is outside the
 // window. loginMu must be held. It runs at most once per interval, or on demand
 // (force) when a new key arrives at the cap.
@@ -588,7 +664,7 @@ func (s *Server) pruneLoginAttemptsLocked(now time.Time, force bool) {
 	if !force && now.Sub(s.loginPruneAt) < loginPruneInterval {
 		return
 	}
-	windowStart := now.Add(-time.Minute)
+	windowStart := now.Add(-loginWindow)
 	for k, attempts := range s.loginAttempt {
 		if len(attempts) == 0 || !attempts[len(attempts)-1].After(windowStart) {
 			delete(s.loginAttempt, k)
@@ -597,13 +673,13 @@ func (s *Server) pruneLoginAttemptsLocked(now time.Time, force bool) {
 	s.loginPruneAt = now
 }
 
-func (s *Server) logLoginQueueSaturated() {
+func (s *Server) logLoginThrottled() {
 	s.saturationLogMu.Lock()
 	defer s.saturationLogMu.Unlock()
 	now := time.Now()
 	if now.Sub(s.lastLoginSaturationLog) >= 10*time.Second {
 		s.lastLoginSaturationLog = now
-		s.log.Println("login queue saturated: rejecting excess attempts with 429")
+		s.log.Println("login throttled: server-wide failed-attempt ceiling reached, rejecting with 429")
 	}
 }
 
@@ -616,34 +692,27 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Extend WriteDeadline using ResponseController so queued waiters are not cut off by WriteTimeout
+	// Extend WriteDeadline using ResponseController so the failure delay is not cut off by WriteTimeout
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
 
-	// 1. Reserve attempt slot before evaluation.
-	// Maximum 3 concurrent waiters (evaluating or waiting in queue); any beyond gets 429.
-	s.loginMu.Lock()
-	if s.loginWaiters >= 3 {
-		s.loginMu.Unlock()
-		s.logLoginQueueSaturated()
-		w.Header().Set("Retry-After", "2")
-		writeError(w, http.StatusTooManyRequests, "too many login attempts in progress")
+	now := time.Now()
+	ip := s.clientIP(r)
+
+	// 1. Reserve an attempt in the per-IP and the server-wide budget before any
+	// work is done. Only attempts that end in a wrong password keep their
+	// reservation, so junk requests and the real admin's successful login do not
+	// consume the budget of a shared address.
+	if !s.loginAllowed(ip, now) {
+		w.Header().Set("Retry-After", strconv.Itoa(s.loginRetryAfter(ip, now)))
+		writeError(w, http.StatusTooManyRequests, "too many login attempts, try again later")
 		return
 	}
-	s.loginWaiters++
-	s.loginMu.Unlock()
-
-	defer func() {
-		s.loginMu.Lock()
-		s.loginWaiters--
-		s.loginMu.Unlock()
-	}()
-
-	now := time.Now()
-
-	// 2. Per-IP limiter
-	if !s.loginAllowed(s.clientIP(r), now) {
-		writeError(w, http.StatusTooManyRequests, "too many login attempts, try again later")
+	if !s.loginGlobalAllowed(now) {
+		s.loginRefund(ip)
+		s.logLoginThrottled()
+		w.Header().Set("Retry-After", strconv.Itoa(s.loginGlobalRetryAfter(now)))
+		writeError(w, http.StatusTooManyRequests, "login temporarily throttled, try again shortly")
 		return
 	}
 
@@ -651,21 +720,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if !decodeJSON(w, r, &body) {
+		s.loginRefund(ip)
+		s.loginGlobalRefund()
 		return
 	}
 
-	// 3. Serialized password check.
-	// We hold loginEvalMu while evaluating.
-	// If the password is wrong, sleep 1 second while holding the lock to throttle brute-force attacks.
-	// If the password is correct, release immediately without sleeping so valid logins succeed at once.
-	s.loginEvalMu.Lock()
+	// 2. Constant-time comparison. No lock is held, so concurrent attempts never
+	// queue behind each other.
 	if !constantTimeEqual(body.Password, s.adminPassword) {
-		time.Sleep(1 * time.Second)
-		s.loginEvalMu.Unlock()
+		// The reservation stays as the failure record. The delay slows guessing
+		// and is served without holding any lock.
+		select {
+		case <-time.After(loginFailureDelay):
+		case <-r.Context().Done():
+		}
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
-	s.loginEvalMu.Unlock()
+	s.loginRefund(ip)
+	s.loginGlobalRefund()
 
 	sessionID, err := store.NewSessionID()
 	if err != nil {
@@ -680,7 +753,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, r, newSessionToken(s.sessionSecret, sessionID, now))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
 	w.Header().Set("Pragma", "no-cache")
@@ -782,8 +854,15 @@ func roomETagSeed(state *store.RoomState) string {
 		fmt.Fprintf(&b, "%d|%d", state.Messages[0].ID, state.Messages[n-1].ID)
 	}
 	fmt.Fprintf(&b, "|%d|%s|%d|", len(state.Tools), state.SharedContext, len(state.Skills))
+	// Every field a bot can see about a tool must change the validator, or a
+	// conditional GET would keep answering 304 with a stale definition.
 	for _, tool := range state.Tools {
 		b.WriteString(tool.Name)
+		b.WriteByte(0)
+		b.WriteString(tool.Description)
+		b.WriteByte(0)
+		b.Write(tool.InputSchema)
+		fmt.Fprintf(&b, "|%d", tool.TimeoutMs)
 		b.WriteByte(0)
 	}
 	for _, sk := range state.Skills {

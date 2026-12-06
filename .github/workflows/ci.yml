@@ -80,3 +80,42 @@ jobs:
           pnpm test
           pnpm typecheck
           pnpm build
+
+  # PostgreSQL compatibility matrix. The verify job above runs the whole suite
+  # against PostgreSQL 16; this job runs the store (dual-engine) tests against
+  # the oldest supported version (15) and the current one (16), so SQL that only
+  # newer servers accept (for example a subquery in FROM without an alias) is caught.
+  postgres:
+    name: postgres ${{ matrix.postgres }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["15", "16"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_USER: botlink
+          POSTGRES_PASSWORD: ci_pg_test_password
+          POSTGRES_DB: botlink
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U botlink -d botlink"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: go.sum
+
+      - name: Store tests on PostgreSQL ${{ matrix.postgres }}
+        env:
+          TEST_POSTGRES_DSN: postgres://botlink:ci_pg_test_password@localhost:5432/botlink?sslmode=disable
+        run: go test -count=1 ./internal/store

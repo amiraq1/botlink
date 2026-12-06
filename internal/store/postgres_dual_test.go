@@ -131,6 +131,24 @@ func TestDualEngineCoreTurnLifecycleToolsAndManaged(t *testing.T) {
 		}
 
 		d := detail(t, st, gid, now+20)
+
+		// ListGroups uses an aggregate with two time parameters; it must work on both engines.
+		groups, err := st.ListGroups(ctx, now+20)
+		if err != nil {
+			t.Fatalf("[%s] ListGroups: %v", engine, err)
+		}
+		listed := false
+		for _, g := range groups {
+			if g.ID == gid {
+				listed = true
+				if g.MemberCount != 2 {
+					t.Fatalf("[%s] ListGroups member count = %d; want 2", engine, g.MemberCount)
+				}
+			}
+		}
+		if !listed {
+			t.Fatalf("[%s] ListGroups did not return group %d", engine, gid)
+		}
 		tok1 := tokenOf(d, "bot_1")
 		tok2 := tokenOf(d, "bot_2")
 		for _, tok := range []string{tok1, tok2} {

@@ -735,7 +735,7 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		`SELECT g.id, g.name, g.description, g.topic, g.status, g.turn_mode,
 		        g.turn_seq, g.max_turns, g.created_at, g.updated_at,
 		        COUNT(m.bot_id) AS member_count,
-		        COALESCE(SUM(CASE WHEN m.is_mock = 1 OR ?1 - m.last_seen_at <= ?2 THEN 1 ELSE 0 END), 0) AS online_count,
+		        COALESCE(SUM(CASE WHEN m.is_mock = 1 OR ? - m.last_seen_at <= ? THEN 1 ELSE 0 END), 0) AS online_count,
 		        (SELECT COUNT(*) FROM messages msg WHERE msg.group_id = g.id) AS message_count
 		 FROM groups g
 		 LEFT JOIN bot_members m ON m.group_id = g.id
@@ -1831,6 +1831,14 @@ func (s *Store) ApproveRoundSummary(ctx context.Context, groupID int64, rawConte
 	return entry, nil
 }
 
+// Upper bounds for the usage a bot may report with one reply. They keep the
+// per-group sums far from int64 overflow (a single reply can add at most these
+// amounts) while staying well above any real model call.
+const (
+	MaxReplyUsageTokens     = int64(1_000_000_000)
+	MaxReplyUsageCostMicros = int64(1_000_000_000_000) // 1,000,000 currency units
+)
+
 // ValidateReplyUsage normalizes and validates optional tokens and cost usage
 // submitted by a bot on /api/room/{token}/reply.
 func ValidateReplyUsage(in ReplyUsageInput) (*UsageTokens, *UsageCost, error) {
@@ -1840,6 +1848,9 @@ func ValidateReplyUsage(in ReplyUsageInput) (*UsageTokens, *UsageCost, error) {
 		for _, v := range []*int64{t.PromptTokens, t.CompletionTokens, t.TotalTokens} {
 			if v != nil && *v < 0 {
 				return nil, nil, wrapErr(ErrValidation, "token usage values cannot be negative")
+			}
+			if v != nil && *v > MaxReplyUsageTokens {
+				return nil, nil, wrapErr(ErrValidation, "token usage values exceed the allowed maximum per reply")
 			}
 		}
 		if t.TotalTokens == nil && t.PromptTokens != nil && t.CompletionTokens != nil {
@@ -1856,6 +1867,9 @@ func ValidateReplyUsage(in ReplyUsageInput) (*UsageTokens, *UsageCost, error) {
 		for _, v := range []*int64{c.CostMicros, c.EstCostMicros} {
 			if v != nil && *v < 0 {
 				return nil, nil, wrapErr(ErrValidation, "cost usage values cannot be negative")
+			}
+			if v != nil && *v > MaxReplyUsageCostMicros {
+				return nil, nil, wrapErr(ErrValidation, "cost usage values exceed the allowed maximum per reply")
 			}
 		}
 		if c.Currency != nil {
