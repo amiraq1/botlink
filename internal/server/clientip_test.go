@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -131,7 +132,9 @@ func TestRateLimitAppliesAcrossIPv6ProxyConnections(t *testing.T) {
 }
 
 // TestLoginRateLimitAcrossIPv6ProxyConnections covers the same identity path
-// through the login limiter (10 successes per minute per IP).
+// through the login limiter (10 failed attempts per minute per IP): ten wrong
+// passwords arriving on different ephemeral ports of the same IPv6 peer must
+// share one budget, so the eleventh attempt is refused.
 func TestLoginRateLimitAcrossIPv6ProxyConnections(t *testing.T) {
 	srv, st := newTestServer(t, "secret123")
 	defer func() {
@@ -140,8 +143,8 @@ func TestLoginRateLimitAcrossIPv6ProxyConnections(t *testing.T) {
 	}()
 	srv.trustedProxies = parseCIDRs(DefaultTrustedProxies)
 
-	login := func(port int) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"password":"secret123"}`))
+	login := func(port int, password string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"password":"`+password+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = fmt.Sprintf("[::1]:%d", port)
 		rec := httptest.NewRecorder()
@@ -149,12 +152,22 @@ func TestLoginRateLimitAcrossIPv6ProxyConnections(t *testing.T) {
 		return rec
 	}
 
+	var wg sync.WaitGroup
+	codes := make([]int, 10)
 	for i := 0; i < 10; i++ {
-		if rec := login(54000 + i); rec.Code != http.StatusOK {
-			t.Fatalf("login %d status = %d (%s); want 200", i+1, rec.Code, rec.Body.String())
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i] = login(54000+i, "wrong").Code
+		}(i)
+	}
+	wg.Wait()
+	for i, code := range codes {
+		if code != http.StatusUnauthorized {
+			t.Fatalf("wrong login %d status = %d; want 401", i+1, code)
 		}
 	}
-	if rec := login(54500); rec.Code != http.StatusTooManyRequests {
+	if rec := login(54500, "secret123"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("11th login over IPv6 proxy status = %d; want 429", rec.Code)
 	}
 }

@@ -15,6 +15,9 @@ import (
 	"github.com/amiraq1/botlink/internal/tools"
 )
 
+// toolWriteGrace is the time allowed to write the response after a tool finished.
+const toolWriteGrace = 10 * time.Second
+
 var toolCallIDRegex = regexp.MustCompile(`^[A-Za-z0-9_\-\.:]{1,128}$`)
 
 // ---------------------------------------------------------------------------
@@ -140,6 +143,11 @@ func (s *Server) handleRoomToolCall(w http.ResponseWriter, r *http.Request) {
 	} else if timeoutMs > 30_000 {
 		timeoutMs = 30_000
 	}
+
+	// The tool may legitimately run longer than the server WriteTimeout (15 s by
+	// default). Extend the write deadline past the tool timeout so the finished
+	// result can still be sent instead of the connection being cut.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(timeoutMs)*time.Millisecond + toolWriteGrace))
 
 	toolCtx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutMs)*time.Millisecond)
 	if s.onBeforeRegisterToolExec != nil {

@@ -2435,7 +2435,7 @@ func loadVisibleMessagesPageForBot(ctx context.Context, q querier, g *Group, vie
 			WHERE group_id = ?
 			  AND NOT (turn_seq = ? AND role = 'bot' AND sender_bot_id != 'system' AND sender_bot_id != ?)
 			ORDER BY id DESC LIMIT ?
-		 )
+		 ) AS recent
 		 ORDER BY id ASC`,
 		g.ID, g.TurnSeq, viewerBotID, limit)
 	if err != nil {
@@ -2469,7 +2469,7 @@ func loadMessagesPage(ctx context.Context, q querier, groupID, beforeID, afterID
 		args = []any{groupID, afterID, limit}
 	default:
 		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
-			 FROM (SELECT * FROM messages WHERE group_id = ? ORDER BY id DESC LIMIT ?)
+			 FROM (SELECT * FROM messages WHERE group_id = ? ORDER BY id DESC LIMIT ?) AS recent
 			 ORDER BY id ASC`
 		args = []any{groupID, limit}
 	}

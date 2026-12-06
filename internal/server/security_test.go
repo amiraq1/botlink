@@ -896,6 +896,9 @@ func TestClientIPHeaderBehavior(t *testing.T) {
 	}
 }
 
+// TestLoginServerWideFailureCeiling: wrong guesses from many distinct clients are
+// admitted only up to the server-wide ceiling (loginGlobalLimit per minute); the
+// rest are rejected at once with 429 and Retry-After, so a flood cannot pile up.
 func TestLoginParallelRateLimiting50Workers(t *testing.T) {
 	srv, st := newTestServer(t, "correct-password-16-chars")
 	defer func() {
@@ -903,7 +906,7 @@ func TestLoginParallelRateLimiting50Workers(t *testing.T) {
 		st.Close()
 	}()
 
-	const workers = 50
+	const workers = 80
 	var wg sync.WaitGroup
 	results := make([]int, workers)
 	retryAfter := make([]string, workers)
@@ -939,15 +942,13 @@ func TestLoginParallelRateLimiting50Workers(t *testing.T) {
 		}
 	}
 
-	// At most 3-4 requests can be evaluated due to 3 concurrent waiters cap and 1s penalty per wrong password
-	if count401 > 4 {
-		t.Fatalf("expected at most 4 evaluated 401s, got %d", count401)
+	if count401 > loginGlobalLimit {
+		t.Fatalf("evaluated %d wrong guesses; the server-wide ceiling is %d", count401, loginGlobalLimit)
 	}
-	if count429 < 46 {
-		t.Fatalf("expected at least 46 throttled 429s, got %d", count429)
+	if count429 < workers-loginGlobalLimit {
+		t.Fatalf("expected at least %d throttled 429s, got %d", workers-loginGlobalLimit, count429)
 	}
 }
-
 func TestLoginCorrectPasswordSucceedsPromptlyWithWaiters(t *testing.T) {
 	srv, st := newTestServer(t, "correct-password-16-chars")
 	defer func() {
@@ -957,7 +958,7 @@ func TestLoginCorrectPasswordSucceedsPromptlyWithWaiters(t *testing.T) {
 
 	start := time.Now()
 	var wg sync.WaitGroup
-	// Start 2 background wrong-password attempts (each sleeps 1s under lock)
+	// Start 2 background wrong-password attempts (each waits out the 1s failure delay without holding a lock)
 	wg.Add(2)
 	for i := 0; i < 2; i++ {
 		go func(idx int) {
@@ -976,15 +977,21 @@ func TestLoginCorrectPasswordSucceedsPromptlyWithWaiters(t *testing.T) {
 	// Give background goroutines a few ms to enter handler and queue
 	time.Sleep(20 * time.Millisecond)
 
-	// Now send correct password: it queues behind the 2 waiters (loginWaiters < 3)
+	// Now send the correct password: it must not wait behind the sleeping guesses.
+	correctStart := time.Now()
 	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"password":"correct-password-16-chars"}`))
 	req.RemoteAddr = "192.0.2.199:12345"
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
+	correctElapsed := time.Since(correctStart)
 
 	wg.Wait()
 	elapsed := time.Since(start)
+
+	if correctElapsed > 700*time.Millisecond {
+		t.Fatalf("correct login took %v while wrong guesses were sleeping; it must not queue behind them", correctElapsed)
+	}
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("correct login status = %d; want 200", rec.Code)
@@ -1384,6 +1391,9 @@ func TestProductionEnforcesSecureCookieOnPlainHTTPRequest(t *testing.T) {
 	}
 }
 
+// TestLoginServerWideThrottleLogsWithoutClientIP: once the server-wide ceiling is
+// reached the next attempt is rejected with 429, one log line is written, and the
+// line carries no client address.
 func TestLoginQueueSaturationRateLimitedLog(t *testing.T) {
 	var logBuf bytes.Buffer
 	st := openTestStore(t)
@@ -1403,9 +1413,8 @@ func TestLoginQueueSaturationRateLimitedLog(t *testing.T) {
 	defer srv.Close()
 
 	var wg sync.WaitGroup
-
-	// Launch 3 requests that will wait
-	for i := 0; i < 3; i++ {
+	// Fill the server-wide budget with wrong guesses that are waiting out the failure delay.
+	for i := 0; i < loginGlobalLimit; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -1416,40 +1425,34 @@ func TestLoginQueueSaturationRateLimitedLog(t *testing.T) {
 			srv.Handler().ServeHTTP(rec, req)
 		}(i)
 	}
-
-	// Wait briefly for the 3 waiters to occupy the queue
-	eventually(t, 2*time.Second, 10*time.Millisecond, func() bool {
+	eventually(t, 3*time.Second, 5*time.Millisecond, func() bool {
 		srv.loginMu.Lock()
-		w := srv.loginWaiters
+		n := len(srv.loginGlobal)
 		srv.loginMu.Unlock()
-		return w == 3
+		return n == loginGlobalLimit
 	})
 
-	// 4th request must be rejected with 429
-	req4 := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"password":"wrong-password"}`))
-	req4.Header.Set("Content-Type", "application/json")
-	req4.RemoteAddr = "192.0.2.99:12345"
-	rec4 := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec4, req4)
-
-	if rec4.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 4th request to get 429, got: %d", rec4.Code)
+	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"password":"wrong-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "198.51.100.99:12345"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected the attempt over the ceiling to get 429, got: %d", rec.Code)
 	}
-
-	// Wait for goroutines to finish
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("429 without Retry-After")
+	}
 	wg.Wait()
 
 	logged := logBuf.String()
-	expectedLog := "login queue saturated: rejecting excess attempts with 429"
-	if !strings.Contains(logged, expectedLog) {
-		t.Fatalf("expected log to contain %q, but got: %q", expectedLog, logged)
+	if !strings.Contains(logged, "login throttled: server-wide failed-attempt ceiling reached") {
+		t.Fatalf("expected the throttle log line, got: %q", logged)
 	}
-	// Assert no IP address was logged
-	if strings.Contains(logged, "192.0.2.") {
+	if strings.Contains(logged, "192.0.2.") || strings.Contains(logged, "198.51.100.") {
 		t.Fatalf("privacy violation: log contained client IP address: %q", logged)
 	}
 }
-
 func TestLoginAttemptMapIsBoundedAndPruned(t *testing.T) {
 	st := openTestStore(t)
 	defer st.Close()
