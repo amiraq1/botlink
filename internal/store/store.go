@@ -293,18 +293,19 @@ type Message struct {
 }
 
 type GroupSummary struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Topic       string `json:"topic"`
-	Status      string `json:"status"`
-	TurnMode    string `json:"turnMode"`
-	TurnSeq     int64  `json:"turnSeq"`
-	MaxTurns    int64  `json:"maxTurns"`
-	MemberCount int64  `json:"memberCount"`
-	OnlineCount int64  `json:"onlineCount"`
-	CreatedAt   int64  `json:"createdAt"`
-	UpdatedAt   int64  `json:"updatedAt"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Topic        string `json:"topic"`
+	Status       string `json:"status"`
+	TurnMode     string `json:"turnMode"`
+	TurnSeq      int64  `json:"turnSeq"`
+	MaxTurns     int64  `json:"maxTurns"`
+	MemberCount  int64  `json:"memberCount"`
+	OnlineCount  int64  `json:"onlineCount"`
+	MessageCount int64  `json:"messageCount"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
 }
 
 type GroupSkill struct {
@@ -331,13 +332,14 @@ type GroupSummaryEntry struct {
 }
 
 type GroupDetail struct {
-	Group     Group               `json:"group"`
-	Members   []Member            `json:"members"`
-	Messages  []Message           `json:"messages"`
-	HasMore   bool                `json:"hasMore"`
-	Skills    []GroupSkill        `json:"skills"`
-	Summaries []GroupSummaryEntry `json:"summaries"`
-	Usage     *UsageSummary       `json:"usage,omitempty"`
+	Group        Group               `json:"group"`
+	Members      []Member            `json:"members"`
+	Messages     []Message           `json:"messages"`
+	MessageCount int64               `json:"messageCount"`
+	HasMore      bool                `json:"hasMore"`
+	Skills       []GroupSkill        `json:"skills"`
+	Summaries    []GroupSummaryEntry `json:"summaries"`
+	Usage        *UsageSummary       `json:"usage,omitempty"`
 }
 
 // RoomState is the public agent-room view. It NEVER contains agent tokens.
@@ -821,6 +823,17 @@ func (s *Store) onlinePresence(groupID, nowMs int64) map[string]bool {
 		}
 	}
 	return out
+}
+
+func (s *Store) clearGroupPresence(groupID int64) {
+	s.presenceMu.Lock()
+	defer s.presenceMu.Unlock()
+	delete(s.botSeen, groupID)
+	for token, entry := range s.presence {
+		if entry.groupID == groupID {
+			delete(s.presence, token)
+		}
+	}
 }
 
 // MemberExistsByToken performs a read-only lookup verifying if a token belongs to

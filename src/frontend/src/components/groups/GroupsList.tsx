@@ -1,3 +1,7 @@
+import {
+  DeleteGroupDialog,
+  type DeleteGroupTarget,
+} from "@/components/DeleteGroupDialog";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -15,7 +19,7 @@ import {
   SearchX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import GroupCard from "./GroupCard";
 
 const SKELETON_IDS = [
@@ -56,6 +60,9 @@ export default function GroupsList() {
   const [manualRetry, setManualRetry] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [deleteTarget, setDeleteTarget] = useState<DeleteGroupTarget | null>(
+    null,
+  );
 
   // Keep a stable display order once the user starts viewing the list so
   // background polls update card metrics in place without sudden row jumps.
@@ -138,6 +145,15 @@ export default function GroupsList() {
     setSearch("");
     setStatusFilter("all");
   };
+
+  const handleRequestDelete = useCallback((group: GroupSummary) => {
+    setDeleteTarget({
+      id: group.id,
+      name: group.name,
+      memberCount: group.memberCount,
+      messageCount: group.messageCount ?? 0,
+    });
+  }, []);
 
   return (
     <section
@@ -380,12 +396,19 @@ export default function GroupsList() {
                   key={group.id.toString()}
                   group={group}
                   position={index + 1}
+                  onDelete={handleRequestDelete}
                 />
               ))}
             </ul>
           )}
         </div>
       )}
+      <DeleteGroupDialog
+        target={deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      />
     </section>
   );
 }

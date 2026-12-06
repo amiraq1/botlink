@@ -126,6 +126,7 @@ export interface GroupHealthReport {
 export interface GroupDetail {
   members: Array<MemberView>;
   messages: Array<Message>;
+  messageCount?: number;
   group: Group;
   hasMore: boolean;
   skills?: Array<GroupSkill>;
@@ -142,6 +143,7 @@ export interface GroupSummary {
   name: string;
   createdAt: Timestamp;
   memberCount: number;
+  messageCount?: number;
   description: string;
   updatedAt: Timestamp;
   turnSeq: number;
@@ -963,6 +965,12 @@ export async function deleteManagedAgent(
   botId: string,
 ): Promise<void> {
   await request<void>(`/api/admin/groups/${groupId}/managed-agents/${botId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function deleteGroup(groupId: GroupId): Promise<void> {
+  await request<void>(`/api/admin/groups/${groupId}`, {
     method: "DELETE",
   });
 }

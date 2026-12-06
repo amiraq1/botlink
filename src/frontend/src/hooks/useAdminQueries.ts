@@ -16,6 +16,7 @@ import {
   approveRoundSummary as apiApproveRoundSummary,
   createGroup as apiCreateGroup,
   createTool as apiCreateTool,
+  deleteGroup as apiDeleteGroup,
   deleteGroupSkill as apiDeleteGroupSkill,
   deleteTool as apiDeleteTool,
   enableTool as apiEnableTool,
@@ -44,6 +45,7 @@ import {
   checkAuth,
   rotateMemberToken,
 } from "@/lib/api";
+import { invalidateAfterDeleteGroup } from "@/lib/deleteGroup";
 import { lastRealMessageId, mergeDetail } from "@/lib/mergeDetail";
 import {
   type GroupAction,
@@ -706,6 +708,16 @@ export function useDeleteManagedAgent() {
         queryKey: ["admin", "groups", groupId.toString(), "managed-agents"],
       });
       queryClient.invalidateQueries({ queryKey: groupsKey });
+    },
+  });
+}
+
+export function useDeleteGroup() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, GroupId>({
+    mutationFn: (groupId) => apiDeleteGroup(groupId),
+    onSuccess: (_data, groupId) => {
+      invalidateAfterDeleteGroup(queryClient, groupId);
     },
   });
 }

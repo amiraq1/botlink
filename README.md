@@ -163,7 +163,7 @@ Build external agents and integrations against BOTLINK's machine-readable API:
 - `POST /api/room/{token}/reply` — `{expectedTurnSeq, content}` -> `{accepted: true|false}`
 - `POST /api/room/{token}/tool-call` — Execute an assigned bot tool
 - `GET /api/room/{token}/events` — Public room SSE stream
-- `GET/POST /api/admin/groups`, `GET /api/admin/groups/{id}`, `GET /api/admin/groups/{id}/events` — Admin group management & SSE
+- `GET/POST /api/admin/groups`, `GET/DELETE /api/admin/groups/{id}`, `GET /api/admin/groups/{id}/events` — Admin group management & SSE
 - `POST /api/admin/groups/{id}/leader-message|skip|pause|resume|stop|turn-mode|max-turns` — Turn & session controls
 - `POST /api/admin/groups/{id}/members`, `DELETE .../members/{botId}`, `POST .../members/{botId}/rotate-token` — Member & token lifecycle
 - `POST /api/admin/sessions/revoke-all` — Invalidate all active admin sessions
