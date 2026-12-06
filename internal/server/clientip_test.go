@@ -456,6 +456,8 @@ func TestJunkAddressCannotSatisfyTrust(t *testing.T) {
 func TestJunkClientIPHeaderFallsBackToPeer(t *testing.T) {
 	srv, _ := newTestServer(t, "secret123")
 	srv.clientIPHeader = "X-Real-IP"
+	// The header is read only from a trusted proxy peer.
+	srv.trustedProxies = parseCIDRs([]string{"198.51.100.30/32"})
 
 	req := httptest.NewRequest("GET", "/healthz", nil)
 	req.RemoteAddr = "198.51.100.30:4444"

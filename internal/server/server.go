@@ -47,7 +47,12 @@ type Config struct {
 	// ClientIPHeader, when non-empty, tells clientIP to extract the client
 	// identity strictly from this request header (e.g. X-Real-IP on Railway).
 	ClientIPHeader string
-	TurnTimeoutSec int64
+	// ClientIPHeaderTrustAlways accepts ClientIPHeader from any peer. Only set it
+	// when the platform edge always overwrites that header and the app port is not
+	// reachable around the edge (Railway). Otherwise the header is accepted only
+	// from TrustedProxies.
+	ClientIPHeaderTrustAlways bool
+	TurnTimeoutSec            int64
 	// AgentMaxConcurrency bounds simultaneous managed-agent provider calls.
 	// Zero uses the runner default.
 	AgentMaxConcurrency int
@@ -107,12 +112,13 @@ type Server struct {
 	metricsToken  string
 	clock         func() int64
 
-	clientIPHeader     string
-	trustedProxyHeader string
-	trustedProxies     []*net.IPNet
-	trustHeaderAlways  bool
-	production         bool
-	cookieSecure       bool
+	clientIPHeader            string
+	clientIPHeaderTrustAlways bool
+	trustedProxyHeader        string
+	trustedProxies            []*net.IPNet
+	trustHeaderAlways         bool
+	production                bool
+	cookieSecure              bool
 
 	loginMu      sync.Mutex
 	loginAttempt map[string][]time.Time
@@ -174,29 +180,30 @@ func New(cfg Config, st *store.Store) *Server {
 		logger = log.New(os.Stdout, "botlink: ", log.LstdFlags)
 	}
 	s := &Server{
-		cfg:                cfg,
-		store:              st,
-		mux:                http.NewServeMux(),
-		log:                logger,
-		adminPassword:      cfg.AdminPassword,
-		sessionSecret:      cfg.SessionSecret,
-		metricsToken:       strings.TrimSpace(cfg.MetricsToken),
-		clock:              clock,
-		clientIPHeader:     cfg.ClientIPHeader,
-		trustedProxyHeader: cfg.TrustedProxyHeader,
-		trustedProxies:     cfg.TrustedProxies,
-		trustHeaderAlways:  cfg.TrustHeaderAlways,
-		production:         cfg.Production,
-		cookieSecure:       cfg.CookieSecure,
-		providerBaseURL:    providerBaseURL,
-		loginAttempt:       map[string][]time.Time{},
-		roomGETLimiter:     orRateLimiter(cfg.RoomGETLimiter, func() RateLimiter { return newWindowLimiter(60, time.Minute, 8192) }),
-		roomPOSTLimiter:    orRateLimiter(cfg.RoomPOSTLimiter, func() RateLimiter { return newWindowLimiter(10, time.Minute, 8192) }),
-		roomIPLimiter:      orRateLimiter(cfg.RoomIPLimiter, func() RateLimiter { return newWindowLimiter(180, time.Minute, 8192) }),
-		badTokenLimiter:    orRateLimiter(cfg.BadTokenLimiter, func() RateLimiter { return newWindowLimiter(15, time.Minute, 4096) }),
-		toolCallLimiter:    orRateLimiter(cfg.ToolCallLimiter, func() RateLimiter { return newWindowLimiter(20, time.Minute, 8192) }),
-		webhookClient:      NewSafeWebhookClient(AllowPrivateHostsConfig(), AllowHTTPConfig(cfg.Production), 15*time.Second),
-		activeToolExecs:    make(map[int64]activeToolExecution),
+		cfg:                       cfg,
+		store:                     st,
+		mux:                       http.NewServeMux(),
+		log:                       logger,
+		adminPassword:             cfg.AdminPassword,
+		sessionSecret:             cfg.SessionSecret,
+		metricsToken:              strings.TrimSpace(cfg.MetricsToken),
+		clock:                     clock,
+		clientIPHeader:            cfg.ClientIPHeader,
+		clientIPHeaderTrustAlways: cfg.ClientIPHeaderTrustAlways,
+		trustedProxyHeader:        cfg.TrustedProxyHeader,
+		trustedProxies:            cfg.TrustedProxies,
+		trustHeaderAlways:         cfg.TrustHeaderAlways,
+		production:                cfg.Production,
+		cookieSecure:              cfg.CookieSecure,
+		providerBaseURL:           providerBaseURL,
+		loginAttempt:              map[string][]time.Time{},
+		roomGETLimiter:            orRateLimiter(cfg.RoomGETLimiter, func() RateLimiter { return newWindowLimiter(60, time.Minute, 8192) }),
+		roomPOSTLimiter:           orRateLimiter(cfg.RoomPOSTLimiter, func() RateLimiter { return newWindowLimiter(10, time.Minute, 8192) }),
+		roomIPLimiter:             orRateLimiter(cfg.RoomIPLimiter, func() RateLimiter { return newWindowLimiter(180, time.Minute, 8192) }),
+		badTokenLimiter:           orRateLimiter(cfg.BadTokenLimiter, func() RateLimiter { return newWindowLimiter(15, time.Minute, 4096) }),
+		toolCallLimiter:           orRateLimiter(cfg.ToolCallLimiter, func() RateLimiter { return newWindowLimiter(20, time.Minute, 8192) }),
+		webhookClient:             NewSafeWebhookClient(AllowPrivateHostsConfig(), AllowHTTPConfig(cfg.Production), 15*time.Second),
+		activeToolExecs:           make(map[int64]activeToolExecution),
 	}
 	s.streamCtx, s.streamCancel = context.WithCancel(context.Background())
 	if cfg.EventBroker != nil {

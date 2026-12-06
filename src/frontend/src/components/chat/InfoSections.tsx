@@ -273,7 +273,11 @@ export function ExportSection({ detail }: { detail: GroupDetail }) {
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
-  const triggerDownload = (blob: Blob, filename: string, kind: "markdown" | "jsonl") => {
+  const triggerDownload = (
+    blob: Blob,
+    filename: string,
+    kind: "markdown" | "jsonl",
+  ) => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;

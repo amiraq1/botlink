@@ -303,7 +303,10 @@ const Composer = forwardRef<
                       className="size-3.5 shrink-0 text-primary"
                     />
                   )}
-                  <bdi dir="auto" className="max-w-[11rem] truncate font-medium">
+                  <bdi
+                    dir="auto"
+                    className="max-w-[11rem] truncate font-medium"
+                  >
                     {file.name}
                   </bdi>
                   {file.size > 0 ? (
@@ -332,8 +335,7 @@ const Composer = forwardRef<
         ) : null}
 
         {micNoticeOpen ? (
-          <div
-            role="status"
+          <output
             data-ocid="groupchat.mic_notice"
             className="flex items-center justify-between gap-2 rounded-full border border-border bg-elevated/75 px-3 py-1.5 text-xs text-foreground-secondary"
           >
@@ -348,7 +350,7 @@ const Composer = forwardRef<
             >
               <X aria-hidden="true" className="size-3.5" />
             </button>
-          </div>
+          </output>
         ) : null}
 
         {error ? (
@@ -416,6 +418,7 @@ const Composer = forwardRef<
           ) : null}
 
           {emojiOpen ? (
+            // biome-ignore lint/a11y/useSemanticElements: a non-modal popover anchored above the input; a native <dialog> would add UA positioning and focus behaviour that changes the layout.
             <div
               role="dialog"
               aria-label="لوحة الرموز التعبيرية"
@@ -529,9 +532,7 @@ const Composer = forwardRef<
               disabled={ended || send.isPending}
               autoComplete="off"
               placeholder={
-                ended
-                  ? "انتهت المحادثة ولا يمكن إرسال رسائل"
-                  : "اكتب رسالتك..."
+                ended ? "انتهت المحادثة ولا يمكن إرسال رسائل" : "اكتب رسالتك..."
               }
               className="h-10 min-w-0 flex-1 bg-transparent px-1.5 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60 sm:h-11 sm:px-2 md:text-sm"
             />

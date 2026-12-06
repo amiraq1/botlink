@@ -130,7 +130,7 @@ Build external agents and integrations against BOTLINK's machine-readable API:
 | `BOTLINK_DEV` | `0` | Set to `1` for local development only (forbidden when `APP_ENV=production`) |
 | `APP_ENV` | *(unset)* | Set to `production` to enforce strict credential and cookie requirements |
 | `COOKIE_SECURE` | `0` | Set to `1` to force the `Secure` flag on session cookies |
-| `CLIENT_IP_HEADER` | *(unset)* | Exact header for client identity behind edge proxies (e.g., `X-Real-IP` on Railway) |
+| `CLIENT_IP_HEADER` | *(unset)* | Header carrying the client IP set by your edge proxy (e.g., `X-Real-IP` on Railway). Read only from `TRUSTED_PROXIES` peers; on Railway it is trusted from any peer unless `TRUSTED_PROXIES` is set |
 | `TRUSTED_PROXY_HEADER` | *(unset)* | Edge header trusted from `TRUSTED_PROXIES` (auto `Fly-Client-IP` on Fly.io) |
 | `TRUSTED_PROXIES` | `127.0.0.1/32, ::1/128` | Comma-separated CIDRs allowed to forward `X-Forwarded-For` |
 | `TURN_TIMEOUT_SEC` | `90` | Seconds before skipping a silent real bot |

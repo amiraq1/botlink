@@ -873,9 +873,10 @@ func TestClientIPHeaderBehavior(t *testing.T) {
 		t.Fatalf("unset clientIPHeader: got %q, want RemoteAddr 192.0.2.1", ip)
 	}
 
-	// Case 2: CLIENT_IP_HEADER is set to X-Real-IP -> header value is taken
+	// Case 2: CLIENT_IP_HEADER is set and the peer is a trusted proxy -> header value is taken
 	srvSet := New(Config{
 		ClientIPHeader: "X-Real-IP",
+		TrustedProxies: ParseCIDRs([]string{"192.0.2.0/24"}),
 		AdminPassword:  "secret123",
 		SessionSecret:  make([]byte, 32),
 	}, st)
@@ -885,14 +886,74 @@ func TestClientIPHeaderBehavior(t *testing.T) {
 	req2.RemoteAddr = "192.0.2.1:12345"
 	req2.Header.Set("X-Real-IP", "203.0.113.50")
 	if ip := srvSet.clientIP(req2); ip != "203.0.113.50" {
-		t.Fatalf("configured clientIPHeader: got %q, want 203.0.113.50", ip)
+		t.Fatalf("configured clientIPHeader from trusted peer: got %q, want 203.0.113.50", ip)
 	}
 
-	// Case 3: CLIENT_IP_HEADER is set to X-Real-IP, but header is absent -> fallback to direct RemoteAddr
+	// Case 3: header configured but absent -> fallback to direct RemoteAddr
 	req3 := httptest.NewRequest("GET", "/api/room/test", nil)
 	req3.RemoteAddr = "192.0.2.1:12345"
 	if ip := srvSet.clientIP(req3); ip != "192.0.2.1" {
 		t.Fatalf("configured clientIPHeader with missing header: got %q, want fallback RemoteAddr 192.0.2.1", ip)
+	}
+
+	// Case 4: header configured but sent by an untrusted direct caller -> ignored
+	req4 := httptest.NewRequest("GET", "/api/room/test", nil)
+	req4.RemoteAddr = "198.51.100.77:12345"
+	req4.Header.Set("X-Real-IP", "203.0.113.50")
+	if ip := srvSet.clientIP(req4); ip != "198.51.100.77" {
+		t.Fatalf("spoofed clientIPHeader from untrusted peer: got %q, want RemoteAddr 198.51.100.77", ip)
+	}
+
+	// Case 5: default trusted proxies (loopback only) -> a remote caller cannot pick its identity
+	srvDefault := New(Config{
+		ClientIPHeader: "X-Real-IP",
+		AdminPassword:  "secret123",
+		SessionSecret:  make([]byte, 32),
+	}, st)
+	defer srvDefault.Close()
+	if ip := srvDefault.clientIP(req4); ip != "198.51.100.77" {
+		t.Fatalf("default trust with remote caller: got %q, want RemoteAddr 198.51.100.77", ip)
+	}
+
+	// Case 6: platform edge that always rewrites the header (Railway) -> trusted from any peer
+	srvEdge := New(Config{
+		ClientIPHeader:            "X-Real-IP",
+		ClientIPHeaderTrustAlways: true,
+		AdminPassword:             "secret123",
+		SessionSecret:             make([]byte, 32),
+	}, st)
+	defer srvEdge.Close()
+	if ip := srvEdge.clientIP(req4); ip != "203.0.113.50" {
+		t.Fatalf("trust-always edge header: got %q, want 203.0.113.50", ip)
+	}
+}
+
+// TestSpoofedClientIPHeaderCannotDodgeLoginLimiter: a direct caller rotating
+// X-Real-IP values still lands in its own per-IP login bucket.
+func TestSpoofedClientIPHeaderCannotDodgeLoginLimiter(t *testing.T) {
+	st := openTestStore(t)
+	srv := New(Config{
+		ClientIPHeader: "X-Real-IP",
+		AdminPassword:  "correct-password-16-chars",
+		SessionSecret:  make([]byte, 32),
+	}, st)
+	defer srv.Close()
+	now := time.Now()
+	for i := 0; i < loginAttemptLimit; i++ {
+		req := httptest.NewRequest("POST", "/api/auth/login", nil)
+		req.RemoteAddr = "198.51.100.88:5000"
+		req.Header.Set("X-Real-IP", fmt.Sprintf("203.0.113.%d", i+1))
+		if !srv.loginAllowed(srv.clientIP(req), now) {
+			t.Fatalf("reservation %d refused early", i)
+		}
+	}
+	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"password":"correct-password-16-chars"}`))
+	req.RemoteAddr = "198.51.100.88:5000"
+	req.Header.Set("X-Real-IP", "203.0.113.250")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rotating a spoofed header escaped the per-IP budget: status %d", rec.Code)
 	}
 }
 

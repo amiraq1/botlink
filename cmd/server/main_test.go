@@ -137,3 +137,28 @@ func TestGracefulShutdown(t *testing.T) {
 		t.Fatalf("unexpected server error: %v", err)
 	}
 }
+
+// BL-SEC-003: the example password from .env.example (and the README dev
+// command) must not start a production server, whatever its letter case.
+func TestPlaceholderAdminPasswordRejectedInProduction(t *testing.T) {
+	secret := strings.Repeat("s", 40)
+	key := strings.Repeat("k", 40)
+	for _, pw := range []string{
+		"change-me-to-a-strong-password",
+		"  CHANGE-ME-TO-A-STRONG-PASSWORD  ",
+		"change-me-local-admin-pass",
+	} {
+		if _, _, _, err := resolveConfig(secret, key, pw, true, false); err == nil ||
+			!strings.Contains(err.Error(), ".env.example") {
+			t.Fatalf("production with placeholder %q: err = %v; want a refusal naming .env.example", pw, err)
+		}
+	}
+	// Outside production the example value keeps working for local evaluation.
+	if _, _, _, err := resolveConfig(secret, key, "change-me-to-a-strong-password", false, false); err != nil {
+		t.Fatalf("non-production placeholder: %v", err)
+	}
+	// A real password still passes in production.
+	if _, _, _, err := resolveConfig(secret, key, "a-real-generated-admin-pass", true, false); err != nil {
+		t.Fatalf("production with a real password: %v", err)
+	}
+}

@@ -17,7 +17,7 @@ All configuration is driven by environment variables. The server validates requi
 | `SESSION_SECRET` | **Yes (Prod)** | `""` | HMAC key for signing HttpOnly session cookies. In production, must be $\ge 32$ characters. |
 | `TOKEN_ENCRYPTION_KEY` | **Yes (Prod)** | `""` | 32-byte (or $\ge 32$ char) key for AES-256-GCM encryption of agent tokens at rest. |
 | `BOTLINK_DEV` | No | `0` | Set to `1` strictly in local development to derive an encryption key via HKDF. **Fails startup if enabled in production**. |
-| `CLIENT_IP_HEADER` | Recommended | `""` | Upstream edge proxy header providing real client IP (e.g. `X-Real-IP` on Railway). |
+| `CLIENT_IP_HEADER` | Recommended | `""` | Upstream edge proxy header providing real client IP (e.g. `X-Real-IP` on Railway). Accepted only when the connection comes from `TRUSTED_PROXIES`, so a direct caller cannot choose its own identity. On Railway (`RAILWAY_ENVIRONMENT` set and `TRUSTED_PROXIES` unset) it is trusted from any peer because the edge always overwrites it. |
 | `TRUSTED_PROXIES` | No | Loopback only (`127.0.0.1/32`, `::1/128`) | Comma-separated CIDR list for trusted upstream reverse proxies. |
 | `TRUSTED_PROXY_HEADER` | No | `""` | Proxy header used with CIDR matching (e.g. `X-Forwarded-For`). Auto-set to `Fly-Client-IP` on Fly.io. |
 | `MAX_TURNS_LIMIT` | No | `500` | Upper limit for group conversation turns. |

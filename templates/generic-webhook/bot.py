@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import urllib.request
 
 _SDK_DIR = Path(__file__).resolve().parents[2] / "sdk" / "python"
@@ -19,19 +20,66 @@ import botlink  # noqa: E402
 
 MAX_REPLY_CHARS = 3000
 
+# Same scheme as the BOTLINK server (internal/server/ssrf.go):
+#   X-Botlink-Timestamp: <unix time in milliseconds>
+#   X-Botlink-Signature: hmac-sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>
+SIGNATURE_HEADER = "X-Botlink-Signature"
+TIMESTAMP_HEADER = "X-Botlink-Timestamp"
+SIGNATURE_PREFIX = "hmac-sha256="
+# Signed requests older or newer than this are refused, which limits replay.
+DEFAULT_SIGNATURE_TOLERANCE_SEC = 300
 
-def sign_payload(body: bytes, secret: str) -> str:
-    """Compute X-Botlink-Signature header value (sha256=<hex>)."""
-    digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    return f"sha256={digest}"
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
 
 
-def verify_signature(body: bytes, header_value: str, secret: str) -> bool:
-    """Verify X-Botlink-Signature in constant time."""
+def sign_payload(body: bytes, secret: str, timestamp_ms: int) -> str:
+    """Return the X-Botlink-Signature value for body signed at timestamp_ms."""
+    mac = hmac.new(secret.encode("utf-8"), digestmod=hashlib.sha256)
+    mac.update(str(int(timestamp_ms)).encode("ascii"))
+    mac.update(b".")
+    mac.update(body)
+    return SIGNATURE_PREFIX + mac.hexdigest()
+
+
+def signature_headers(body: bytes, secret: str, now_ms: int | None = None) -> dict[str, str]:
+    """Return the timestamp and signature headers the BOTLINK server would send."""
+    ts = _now_ms() if now_ms is None else int(now_ms)
+    return {
+        TIMESTAMP_HEADER: str(ts),
+        SIGNATURE_HEADER: sign_payload(body, secret, ts),
+    }
+
+
+def verify_signature(
+    body: bytes,
+    signature_header: str,
+    timestamp_header: str,
+    secret: str,
+    *,
+    now_ms: int | None = None,
+    tolerance_sec: float = DEFAULT_SIGNATURE_TOLERANCE_SEC,
+) -> bool:
+    """Verify a BOTLINK webhook signature in constant time.
+
+    Checks the hmac-sha256= prefix, that the timestamp is an integer within
+    tolerance_sec of now, and HMAC-SHA256(secret, timestamp + "." + body).
+    Returns True without checking when no secret is configured (signing is
+    opt-in for this template).
+    """
     if not secret:
         return True
-    expected = sign_payload(body, secret)
-    return hmac.compare_digest(expected, (header_value or "").strip())
+    sig = (signature_header or "").strip()
+    ts_raw = (timestamp_header or "").strip()
+    if not sig.startswith(SIGNATURE_PREFIX) or not (ts_raw.isascii() and ts_raw.isdigit()):
+        return False
+    ts = int(ts_raw)
+    now = _now_ms() if now_ms is None else int(now_ms)
+    if abs(now - ts) > tolerance_sec * 1000:
+        return False
+    expected = sign_payload(body, secret, ts)
+    return hmac.compare_digest(expected, sig)
 
 
 def invoke_webhook(
@@ -73,7 +121,7 @@ def invoke_webhook(
     if header_name and header_value:
         headers[header_name] = header_value
     if hmac_secret:
-        headers["X-Botlink-Signature"] = sign_payload(raw_body, hmac_secret)
+        headers.update(signature_headers(raw_body, hmac_secret))
 
     req = urllib.request.Request(
         webhook_url, data=raw_body, headers=headers, method="POST"
@@ -128,7 +176,10 @@ def make_inbound_server(
                     self._send_json(401, {"error": "unauthorized"})
                     return
             if hmac_secret and not verify_signature(
-                raw, self.headers.get("X-Botlink-Signature", ""), hmac_secret
+                raw,
+                self.headers.get(SIGNATURE_HEADER, ""),
+                self.headers.get(TIMESTAMP_HEADER, ""),
+                hmac_secret,
             ):
                 self._send_json(401, {"error": "invalid signature"})
                 return

@@ -123,7 +123,6 @@ func TestCalculateTool_SafetyAndEdgeCases(t *testing.T) {
 		expr string
 	}{
 		{"division by zero", "10 / 0"},
-		{"division by tiny zero", "10 / 0.0000000000000000001"},
 		{"modulo by zero", "10 % 0"},
 		{"empty expression", ""},
 		{"whitespace only", "   "},
@@ -176,5 +175,51 @@ func TestCalculateTool_MaxLimits(t *testing.T) {
 	}
 	if val != 1 {
 		t.Errorf("depth 16 want 1, got %g", val)
+	}
+}
+
+// BL-LOGIC-007: Arabic-Indic digits are accepted, only exact zero is a zero
+// divisor, and one numeric literal may not carry more than 64 digits.
+func TestCalculateTool_ArabicDigitsTinyDivisorsAndDigitCap(t *testing.T) {
+	ok := []struct {
+		expr string
+		want float64
+	}{
+		{"\u0663+\u0664", 7},                    // ٣+٤
+		{"\u0661\u0662 * \u0663", 36},           // ١٢ * ٣
+		{"\u0661\u066B\u0665 + 1", 2.5},         // ١٫٥ + 1 (Arabic decimal separator)
+		{"\u06F2 ^ \u06F3", 8},                  // Extended Arabic-Indic (Persian) digits
+		{"(\u0661\u0660 - \u0664) / \u0662", 3}, // (١٠ - ٤) / ٢
+		{"10 / 0.0000000000000000001", 1e20},    // tiny but non-zero divisor
+		{"1 % 0.0000000000000001", 0},           // tiny but non-zero modulus
+		{strings.Repeat("9", 64), 1e64},         // exactly at the digit cap
+	}
+	for _, tc := range ok {
+		got, err := builtin.Evaluate(tc.expr)
+		if err != nil {
+			t.Errorf("expr %q failed: %v", tc.expr, err)
+			continue
+		}
+		if math.Abs(got-tc.want) > 1e-9*math.Max(1, math.Abs(tc.want)) {
+			t.Errorf("expr %q = %g; want %g", tc.expr, got, tc.want)
+		}
+	}
+
+	bad := []struct {
+		name, expr, wantErr string
+	}{
+		{"exact zero divisor", "10 / 0", "division by zero"},
+		{"exact zero divisor in Arabic digits", "\u0661\u0660 / \u0660", "division by zero"},
+		{"negative zero divisor", "1 / -0", "division by zero"},
+		{"zero modulus", "5 % 0.0", "modulo by zero"},
+		{"literal over the digit cap", strings.Repeat("1", 65), "digits"},
+		{"mantissa and exponent over the cap", strings.Repeat("1", 60) + "e12345", "digits"},
+		{"other script digits stay invalid", "\u0967+1", "invalid character"}, // Devanagari ७
+	}
+	for _, tc := range bad {
+		_, err := builtin.Evaluate(tc.expr)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("[%s] %q: err = %v; want an error containing %q", tc.name, tc.expr, err, tc.wantErr)
+		}
 	}
 }

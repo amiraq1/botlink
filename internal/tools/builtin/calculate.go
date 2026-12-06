@@ -17,6 +17,10 @@ const (
 	maxExpressionLength = 256
 	maxParenDepth       = 16
 	maxExponent         = 1000.0
+	// maxNumberDigits caps the digits of one numeric literal (mantissa plus
+	// exponent). float64 keeps about 17 significant digits, so longer literals add
+	// no precision, only parsing work.
+	maxNumberDigits = 64
 )
 
 type calculateInput struct {
@@ -135,8 +139,28 @@ type lexer struct {
 }
 
 func newLexer(s string) *lexer {
-	return &lexer{input: []rune(s), pos: 0}
+	return &lexer{input: normalizeDigits([]rune(s)), pos: 0}
 }
+
+// normalizeDigits maps Arabic-Indic (U+0660-U+0669) and Extended Arabic-Indic
+// (U+06F0-U+06F9) digits to ASCII, and the Arabic decimal separator (U+066B) to
+// '.', so "\u0663+\u0664" evaluates like "3+4". Other non-ASCII digits stay as they are
+// and are rejected by the lexer.
+func normalizeDigits(rs []rune) []rune {
+	for i, r := range rs {
+		switch {
+		case r >= 0x0660 && r <= 0x0669:
+			rs[i] = '0' + (r - 0x0660)
+		case r >= 0x06F0 && r <= 0x06F9:
+			rs[i] = '0' + (r - 0x06F0)
+		case r == 0x066B:
+			rs[i] = '.'
+		}
+	}
+	return rs
+}
+
+func isASCIIDigit(r rune) bool { return r >= '0' && r <= '9' }
 
 func (l *lexer) nextToken() (token, error) {
 	for l.pos < len(l.input) && unicode.IsSpace(l.input[l.pos]) {
@@ -181,7 +205,7 @@ func (l *lexer) nextToken() (token, error) {
 		return token{kind: tokRParen, text: ")", pos: pos}, nil
 	}
 
-	if unicode.IsDigit(ch) || ch == '.' {
+	if isASCIIDigit(ch) || ch == '.' {
 		start := l.pos
 		hasDot := false
 		for l.pos < len(l.input) {
@@ -192,7 +216,7 @@ func (l *lexer) nextToken() (token, error) {
 				}
 				hasDot = true
 				l.pos++
-			} else if unicode.IsDigit(c) {
+			} else if isASCIIDigit(c) {
 				l.pos++
 			} else {
 				break
@@ -206,7 +230,7 @@ func (l *lexer) nextToken() (token, error) {
 				l.pos++
 			}
 			expDigits := 0
-			for l.pos < len(l.input) && unicode.IsDigit(l.input[l.pos]) {
+			for l.pos < len(l.input) && isASCIIDigit(l.input[l.pos]) {
 				l.pos++
 				expDigits++
 			}
@@ -216,6 +240,9 @@ func (l *lexer) nextToken() (token, error) {
 		}
 
 		numStr := string(l.input[start:l.pos])
+		if digits := countDigits(numStr); digits > maxNumberDigits {
+			return token{}, fmt.Errorf("number at position %d has %d digits; the maximum is %d", start, digits, maxNumberDigits)
+		}
 		v, err := strconv.ParseFloat(numStr, 64)
 		if err != nil {
 			return token{}, fmt.Errorf("invalid number %q at position %d: %w", numStr, start, err)
@@ -351,7 +378,7 @@ func (p *parser) parseMulDiv() (float64, error) {
 			if err != nil {
 				return 0, err
 			}
-			if right == 0.0 || math.Abs(right) < 1e-15 {
+			if right == 0 {
 				return 0, errors.New("division by zero")
 			}
 			left = left / right
@@ -364,7 +391,7 @@ func (p *parser) parseMulDiv() (float64, error) {
 			if err != nil {
 				return 0, err
 			}
-			if right == 0.0 || math.Abs(right) < 1e-15 {
+			if right == 0 {
 				return 0, errors.New("modulo by zero")
 			}
 			left = math.Mod(left, right)
@@ -470,6 +497,16 @@ func safePow(base, exp float64) (float64, error) {
 		return 0, err
 	}
 	return res, nil
+}
+
+func countDigits(s string) int {
+	n := 0
+	for _, r := range s {
+		if isASCIIDigit(r) {
+			n++
+		}
+	}
+	return n
 }
 
 func checkFinite(v float64) error {

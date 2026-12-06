@@ -876,14 +876,6 @@ func (s *Store) SetCooldownPolicy(threshold, durationSec int64) {
 	}
 }
 
-// SetCooldownDurationMs sets cooldown duration with millisecond precision
-// (intended for deterministic unit tests and benchmarks).
-func (s *Store) SetCooldownDurationMs(durationMs int64) {
-	if durationMs >= 1 {
-		s.cooldownDurationMs = durationMs
-	}
-}
-
 type schemaMigration struct {
 	version int
 	name    string
