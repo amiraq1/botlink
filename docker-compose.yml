@@ -6,12 +6,16 @@
 #
 # Manual usage:
 #   1. cp .env.example .env   # then set ADMIN_PASSWORD, SESSION_SECRET, TOKEN_ENCRYPTION_KEY
-#   2. docker compose up -d   # pulls ghcr.io/amiraq1/botlink:v0.1.0 (or add --build for local build)
+#   2. docker compose up -d   # pulls ghcr.io/amiraq1/botlink:v0.4.0 (or add --build for local build)
 #      -> app on http://127.0.0.1:8080 (API + frontend, DB in ./data)
+#      The port is published on loopback only (HOST_BIND=127.0.0.1). Set HOST_BIND=0.0.0.0
+#      only if you really want direct access from other machines, and then put TLS in front.
 #
 # With a public domain (HTTPS via Caddy):
 #   1. Point a DNS A record at this server's public IP, e.g. botlink.example.com
-#   2. Set BOTLINK_DOMAIN=botlink.example.com and APP_ENV=production in .env
+#   2. Set BOTLINK_DOMAIN=botlink.example.com, APP_ENV=production and
+#      TRUSTED_PROXIES=172.16.0.0/12 in .env (Docker bridge ranges; Caddy reaches the app
+#      from there). Without TRUSTED_PROXIES every visitor shares one client-IP bucket.
 #   3. docker compose --profile https up -d
 #      -> https://botlink.example.com (Caddy terminates TLS automatically)
 #
@@ -19,7 +23,7 @@
 
 services:
   botlink:
-    image: ${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:v0.1.0}
+    image: ${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:v0.4.0}
     build: .
     env_file:
       - .env
@@ -31,7 +35,8 @@ services:
     volumes:
       - ./data:/data
     ports:
-      - "${HOST_PORT:-8080}:8080"
+      # Loopback by default; Caddy (https profile) reaches the app over the Compose network.
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8080}:8080"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]

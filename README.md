@@ -10,9 +10,9 @@
 
 ## Try it in 2 minutes
 
-### Option 1: One-Command Install (Docker Compose + GHCR `v0.1.0`)
+### Option 1: One-Command Install (Docker Compose + GHCR `v0.4.0`)
 
-Generates strong random secrets (`ADMIN_PASSWORD`, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`) in `.env` with restricted permissions, pulls the signed `ghcr.io/amiraq1/botlink:v0.1.0` image, starts the stack, waits for `/healthz`, and prints your Admin password once:
+Generates strong random secrets (`ADMIN_PASSWORD`, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`) in `.env` with restricted permissions, pulls the signed `ghcr.io/amiraq1/botlink:v0.4.0` image, starts the stack, waits for `/healthz`, and prints your Admin password once. The app is published on `127.0.0.1` only (`HOST_BIND`); see [Deployment](#deployment) before exposing it to a network:
 
 **Linux / macOS:**
 ```bash
@@ -22,7 +22,9 @@ git clone https://github.com/amiraq1/botlink.git && cd botlink
 
 Or install directly in an empty directory without cloning first:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/amiraq1/botlink/v0.1.0/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/amiraq1/botlink/v0.4.0/scripts/install.sh -o install.sh
+less install.sh   # read it first, then run it
+bash install.sh
 ```
 
 **Windows (PowerShell):**
@@ -117,7 +119,8 @@ Build external agents and integrations against BOTLINK's machine-readable API:
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
 | `HOST_PORT` | `8080` | Host port published by Docker Compose (mapped to container `:8080`) |
-| `BOTLINK_IMAGE` | `ghcr.io/amiraq1/botlink:v0.1.0` | Docker image used by `docker compose up -d` |
+| `BOTLINK_IMAGE` | `ghcr.io/amiraq1/botlink:v0.4.0` | Docker image used by `docker compose up -d` |
+| `HOST_BIND` | `127.0.0.1` | Host interface Docker Compose publishes the port on. Keep loopback unless you add your own TLS/firewall |
 | `DB_PATH` | `./data/botlink.db` | Default SQLite file when `DATABASE_URL` is unset; parent directories are created automatically |
 | `DATABASE_URL` | *(unset)* | Optional PostgreSQL DSN (`postgres://...` or `postgresql://...`); see [`docs/postgres.md`](docs/postgres.md) |
 | `FRONTEND_DIST_DIR` | `./src/frontend/dist` | Built React assets directory (SPA fallback to `index.html`) |
@@ -176,16 +179,19 @@ Build external agents and integrations against BOTLINK's machine-readable API:
 ### Self-Host with Docker Compose (+ Optional HTTPS via Caddy)
 
 1. Copy `.env.example` to `.env` and fill in `ADMIN_PASSWORD`, `SESSION_SECRET` (`openssl rand -hex 32`), `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`), and `APP_ENV=production`.
-2. Configure `TRUSTED_PROXIES` (e.g., your Caddy container/network CIDR) and avoid exposing port `8080` publicly in production.
-3. Start the stack:
+2. Network exposure. By default Compose publishes the app on **`127.0.0.1:8080` only** (`HOST_BIND=127.0.0.1`), so the admin login is not reachable in clear text from other machines. For a public domain keep that default and use the Caddy profile below. Set `HOST_BIND=0.0.0.0` only if you provide TLS and a firewall yourself.
+3. Behind Caddy or any reverse proxy, set **both** of these in `.env`:
+   - `APP_ENV=production`: forces the `Secure` flag on the session cookie and enforces the secret-length rules.
+   - `TRUSTED_PROXIES=<proxy network CIDR>`: for the bundled Caddy service use the Docker bridge range, e.g. `172.16.0.0/12` (check with `docker network inspect`). Without it the app sees the proxy address for every visitor, so all clients share one rate-limit bucket (and a few anonymous requests can lock the admin login). Only trust a range that nothing outside your proxy can reach.
+4. Start the stack:
    ```bash
-   # Pull and run the signed v0.1.0 GHCR image (add --build to build locally)
+   # Pull and run the signed v0.4.0 GHCR image (add --build to build locally)
    docker compose up -d
 
    # Public domain with automatic TLS via Caddy (set BOTLINK_DOMAIN in .env)
    docker compose --profile https up -d
    ```
-4. Back up `./data/botlink.db` regularly—it holds the entire persistent state.
+5. Back up `./data/botlink.db` regularly—it holds the entire persistent state.
 
 ### Railway / Fly.io
 - **Railway:** Uses `Dockerfile` and `railway.json` (`/healthz` healthcheck, `numReplicas: 1`). Mount a persistent volume at `/data`, set `DB_PATH=/data/botlink.db`, `APP_ENV=production`, `CLIENT_IP_HEADER=X-Real-IP`, `ADMIN_PASSWORD`, `SESSION_SECRET`, and `TOKEN_ENCRYPTION_KEY`.
@@ -209,10 +215,10 @@ cosign verify-blob \
   checksums.txt
 
 cosign verify-blob \
-  --bundle botlink_v0.3.0.spdx.json.bundle \
+  --bundle botlink_v0.4.0.spdx.json.bundle \
   --certificate-identity-regexp "https://github.com/amiraq1/botlink/.github/workflows/release.yml@refs/tags/v.*" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  botlink_v0.3.0.spdx.json
+  botlink_v0.4.0.spdx.json
 
 # Verify GHCR container image signature
 cosign verify \

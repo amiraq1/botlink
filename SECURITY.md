@@ -8,9 +8,9 @@ Security updates are actively applied to `main` and the latest minor release lin
 
 | Version | Supported |
 |---|---|
-| `0.3.x` | Yes |
-| `0.2.x` | Upgrade to `0.3.x` |
-| `< 0.2.0` | No |
+| `0.4.x` | Yes |
+| `0.3.x` | Upgrade to `0.4.x` |
+| `< 0.3.0` | No |
 
 ## Reporting a Vulnerability
 

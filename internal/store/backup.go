@@ -372,6 +372,17 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		return nil, ErrKeyTooShort
 	}
 
+	// Read every table inside one transaction so concurrent writes cannot leave
+	// the archive with rows that reference data the snapshot does not contain.
+	// SQLite (WAL): a read transaction keeps the snapshot taken at its first read.
+	// PostgreSQL: REPEATABLE READ gives one snapshot for the whole transaction.
+	tx, err := s.beginSnapshotTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin backup snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := dialectExecutor{inner: tx, dialect: s.dialect}
+
 	snap := backupSnapshot{
 		Version:       backupFormatVer,
 		ExportedAt:    nowMs,
@@ -379,7 +390,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 1. Groups
-	gRows, err := s.readExec().QueryContext(ctx, `
+	gRows, err := q.QueryContext(ctx, `
 		SELECT id, name, description, topic, shared_context, status, turn_mode,
 		       max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
 		       mock_delay_sec, turn_started_at, skip_streak, created_at, updated_at
@@ -411,7 +422,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 2. Members + in-memory token decryption
-	mRows, err := s.readExec().QueryContext(ctx, `
+	mRows, err := q.QueryContext(ctx, `
 		SELECT group_id, bot_id, name, role_title, role_prompt, accent_color, is_mock,
 		       token_hash, token_enc, last_seen_at, consecutive_failures,
 		       last_latency_ms, avg_latency_ms, response_count, skip_count,
@@ -449,7 +460,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 3. Messages
-	msgRows, err := s.readExec().QueryContext(ctx, `
+	msgRows, err := q.QueryContext(ctx, `
 		SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
 		FROM messages ORDER BY id ASC`)
 	if err != nil {
@@ -477,7 +488,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 4. Skills
-	skRows, err := s.readExec().QueryContext(ctx, `
+	skRows, err := q.QueryContext(ctx, `
 		SELECT id, group_id, name, content, created_at, updated_at
 		FROM group_skills ORDER BY id ASC`)
 	if err != nil {
@@ -499,7 +510,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 5. Summaries
-	sumRows, err := s.readExec().QueryContext(ctx, `
+	sumRows, err := q.QueryContext(ctx, `
 		SELECT id, group_id, summary_seq, turn_seq, content, created_at
 		FROM group_summaries ORDER BY id ASC`)
 	if err != nil {
@@ -521,7 +532,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 6. Usage records
-	uRows, err := s.readExec().QueryContext(ctx, `
+	uRows, err := q.QueryContext(ctx, `
 		SELECT group_id, bot_id, turn_seq, prompt_tokens, completion_tokens, total_tokens,
 		       cost_micros, est_cost_micros, currency, cost_basis, cost_confirmed, created_at
 		FROM room_usage_records ORDER BY id ASC`)
@@ -551,7 +562,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 7. Tools + decrypted webhook secrets
-	tRows, err := s.readExec().QueryContext(ctx, `
+	tRows, err := q.QueryContext(ctx, `
 		SELECT id, name, description, input_schema, timeout_ms, enabled, kind,
 		       webhook_url, webhook_headers_enc, webhook_secret_enc, created_at, updated_at
 		FROM tools ORDER BY id ASC`)
@@ -593,7 +604,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 8. Member tool assignments
-	mtRows, err := s.readExec().QueryContext(ctx, `
+	mtRows, err := q.QueryContext(ctx, `
 		SELECT group_id, bot_id, tool_id, enabled, max_calls_per_turn
 		FROM member_tools ORDER BY group_id ASC, bot_id ASC, tool_id ASC`)
 	if err != nil {
@@ -615,7 +626,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	}
 
 	// 9. LLM connections + decrypted keys + model prices + managed agents
-	cRows, err := s.readExec().QueryContext(ctx, `
+	cRows, err := q.QueryContext(ctx, `
 		SELECT id, provider, label, api_key_enc, api_key_last4, model_hint,
 		       last_checked_at, last_check_status, last_check_error, created_at, updated_at
 		FROM llm_connections ORDER BY id ASC`)
@@ -648,7 +659,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		return nil, err
 	}
 
-	mpRows, err := s.readExec().QueryContext(ctx, `
+	mpRows, err := q.QueryContext(ctx, `
 		SELECT connection_id, model, input_micros_per_1m, output_micros_per_1m, currency, updated_at
 		FROM llm_model_prices ORDER BY connection_id ASC, model ASC`)
 	if err != nil {
@@ -670,7 +681,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		return nil, err
 	}
 
-	maRows, err := s.readExec().QueryContext(ctx, `
+	maRows, err := q.QueryContext(ctx, `
 		SELECT id, group_id, bot_id, connection_id, model, persona,
 		       max_output_tokens, context_max_messages, context_max_chars,
 		       daily_run_limit, daily_budget_micros, enabled, created_at, updated_at
@@ -697,6 +708,11 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		return nil, err
 	}
 
+	// All reads are done: release the snapshot before the Argon2id key derivation.
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("end backup snapshot: %w", err)
+	}
+
 	rawJSON, err := json.Marshal(snap)
 	if err != nil {
 		return nil, err
@@ -706,6 +722,14 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	return SealBackupEnvelope(rawJSON, passphrase)
 }
 
+// beginSnapshotTx opens a read-only transaction that sees one consistent view
+// of the database for its whole lifetime.
+func (s *Store) beginSnapshotTx(ctx context.Context) (*sql.Tx, error) {
+	if s.dialect == dialectPostgres {
+		return s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
+	return s.ro.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
 func nullInt64Ptr(v sql.NullInt64) *int64 {
 	if !v.Valid {
 		return nil
