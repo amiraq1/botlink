@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  # Allows re-running the full gate on a branch when a pull_request event is
+  # not delivered (or after a flaky job) without pushing an empty commit.
+  workflow_dispatch:
   push:
     branches: [main, ci/verify]
   pull_request:
