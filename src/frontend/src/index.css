@@ -3,47 +3,16 @@
 @tailwind utilities;
 
 /* --------------------------------------------------------------------------
-   Locally hosted fonts (no CDN requests — CSP safe).
-   Latin glyphs use Space Grotesk / Figtree; Arabic glyphs are served by a
-   bundled IBM Plex Sans Arabic subset.
+   Locally hosted mono face (no CDN requests — CSP safe). It stays in the
+   shared stylesheet because the public agent room's STATUS headlines use it.
+   The admin display/body faces (Space Grotesk, Figtree, IBM Plex Sans Arabic)
+   live in styles/fonts-admin.css and load only with the admin chunk.
    -------------------------------------------------------------------------- */
-@font-face {
-  font-family: "Space Grotesk";
-  src: url("/assets/fonts/SpaceGrotesk.woff2") format("woff2");
-  font-weight: 300 700;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Figtree";
-  src: url("/assets/fonts/Figtree.woff2") format("woff2");
-  font-weight: 300 900;
-  font-display: swap;
-}
-
 @font-face {
   font-family: "JetBrains Mono";
   src: url("/assets/fonts/JetBrainsMono.woff2") format("woff2");
   font-weight: 100 800;
   font-display: swap;
-}
-
-@font-face {
-  font-family: "IBM Plex Sans Arabic";
-  src: url("/assets/fonts/IBMPlexSansArabic-Arabic-400.woff2") format("woff2");
-  font-weight: 400;
-  font-display: swap;
-  unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+FB50-FDFF, U+FE70-FEFC,
-    U+200C-200E;
-}
-
-@font-face {
-  font-family: "IBM Plex Sans Arabic";
-  src: url("/assets/fonts/IBMPlexSansArabic-Arabic-600.woff2") format("woff2");
-  font-weight: 600;
-  font-display: swap;
-  unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+FB50-FDFF, U+FE70-FEFC,
-    U+200C-200E;
 }
 
 @layer base {
