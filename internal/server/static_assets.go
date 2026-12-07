@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -92,6 +93,12 @@ func serveStaticFile(w http.ResponseWriter, r *http.Request, file string, info o
 				!gzInfo.ModTime().Before(info.ModTime()) {
 				h.Set("Content-Encoding", "gzip")
 				h.Set("ETag", staticETag(gzInfo))
+				// http.ServeContent deliberately leaves Content-Length unset
+				// when Content-Encoding is already set, assuming an on-the-fly
+				// compressor owns the body. The gzip middleware then declares
+				// only its first buffered chunk as the body length, which
+				// truncates any sibling larger than that buffer.
+				h.Set("Content-Length", strconv.FormatInt(gzInfo.Size(), 10))
 				http.ServeFile(w, r, gzPath)
 				return
 			}

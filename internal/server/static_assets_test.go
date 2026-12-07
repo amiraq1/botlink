@@ -3,10 +3,13 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,7 +30,6 @@ func openAssetStore(tb testing.TB) *store.Store {
 
 func newAssetServer(t testing.TB) (*Server, []byte) {
 	t.Helper()
-	st := openAssetStore(t)
 	dist := filepath.Join(t.TempDir(), "dist")
 	if err := os.MkdirAll(filepath.Join(dist, "assets", "fonts"), 0o755); err != nil {
 		t.Fatalf("mkdir dist: %v", err)
@@ -61,17 +63,23 @@ func newAssetServer(t testing.TB) (*Server, []byte) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
+	s := newServerForDist(t, dist)
+	return s, gzBody.Bytes()
+}
+
+func newServerForDist(tb testing.TB, dist string) *Server {
+	tb.Helper()
 	secret, err := GenerateEphemeralSecret()
 	if err != nil {
-		t.Fatalf("GenerateEphemeralSecret: %v", err)
+		tb.Fatalf("GenerateEphemeralSecret: %v", err)
 	}
 	s := New(Config{
 		FrontendDistDir: dist,
 		AdminPassword:   "secret123",
 		SessionSecret:   secret,
-	}, st)
-	t.Cleanup(s.Close)
-	return s, gzBody.Bytes()
+	}, openAssetStore(tb))
+	tb.Cleanup(s.Close)
+	return s
 }
 
 func get(t *testing.T, srv *Server, target string, headers map[string]string) *httptest.ResponseRecorder {
@@ -141,6 +149,60 @@ func TestStaticServesPrecompressedGzipSibling(t *testing.T) {
 	}
 	if rec304.Body.Len() != 0 {
 		t.Fatalf("304 carried %d body bytes", rec304.Body.Len())
+	}
+}
+
+// Regression: Go's ServeContent skips Content-Length when Content-Encoding is
+// already set, so a gzip sibling larger than the middleware's copy buffer was
+// declared as only the first buffered chunk and cut short. A browser then fails
+// to decode the react chunk and renders a blank page.
+func TestStaticServesPrecompressedSiblingLargerThanCopyBuffer(t *testing.T) {
+	dist := filepath.Join(t.TempDir(), "dist")
+	assets := filepath.Join(dist, "assets")
+	if err := os.MkdirAll(assets, 0o755); err != nil {
+		t.Fatalf("mkdir dist: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<!doctype html><title>app</title>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	// Incompressible bytes keep the sibling itself above one copy buffer.
+	raw := make([]byte, 512*1024)
+	if _, err := rand.New(rand.NewSource(1)).Read(raw); err != nil {
+		t.Fatalf("random body: %v", err)
+	}
+	plain := filepath.Join(assets, "react-big.js")
+	if err := os.WriteFile(plain, raw, 0o644); err != nil {
+		t.Fatalf("write js: %v", err)
+	}
+	gzBody := encodeGzipBytes(t, raw)
+	if len(gzBody) <= 32*1024 {
+		t.Fatalf("sibling is %d bytes; the test needs one larger than 32 KiB", len(gzBody))
+	}
+	if err := os.WriteFile(plain+".gz", gzBody, 0o644); err != nil {
+		t.Fatalf("write js.gz: %v", err)
+	}
+
+	srv := newServerForDist(t, dist)
+	rec := get(t, srv, "/assets/react-big.js", map[string]string{"Accept-Encoding": "gzip"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if got, want := rec.Header().Get("Content-Length"), strconv.Itoa(len(gzBody)); got != want {
+		t.Fatalf("Content-Length = %q; want %q", got, want)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), gzBody) {
+		t.Fatalf("body is %d bytes; want the %d-byte sibling", rec.Body.Len(), len(gzBody))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gzip read: %v", err)
+	}
+	if !bytes.Equal(out, raw) {
+		t.Fatalf("decoded body is %d bytes; want %d", len(out), len(raw))
 	}
 }
 
