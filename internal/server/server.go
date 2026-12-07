@@ -1643,16 +1643,36 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	dist := s.cfg.FrontendDistDir
 	upath := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
-	if strings.HasPrefix(upath, "/assets/") {
-		// Vite content-hashes every asset file name.
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-cache")
+	// Never serve outside the dist dir. path.Clean already drops ".." segments,
+	// but Windows treats "\" as a separator while path.Clean does not, so a
+	// "..\" segment would survive cleaning and escape the join below.
+	if strings.ContainsAny(upath, "\\\x00") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
 	}
-	// Never serve outside the dist dir.
 	candidate := filepath.Join(dist, filepath.FromSlash(upath))
+	// Defence in depth: the resolved path must still be inside dist.
+	if rel, err := filepath.Rel(dist, candidate); err != nil || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		if strings.HasPrefix(upath, "/assets/") {
+			// Vite content-hashes every asset file name.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		http.ServeFile(w, r, candidate)
+		return
+	}
+	// A missing hashed asset is a real 404. Answering it with the SPA shell
+	// would both hide the mistake and cache index.html under an asset URL for
+	// a year, so a later deploy of that asset could never replace it.
+	if strings.HasPrefix(upath, "/assets/") {
+		w.Header().Set("Cache-Control", "no-cache")
+		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
 	index := filepath.Join(dist, "index.html")
@@ -1660,6 +1680,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "frontend not built: run pnpm build first")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeFile(w, r, index)
 }
 
