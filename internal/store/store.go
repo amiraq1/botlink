@@ -636,7 +636,7 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 	// every pooled reader gets them, not just the first one Exec ran on.
 	// mmap is read-pool-only: memory-mapped reads are much faster, while the
 	// single writer commits small transactions and pays the dirty-page cost.
-	roDSN := "file:" + filepath.ToSlash(path) + "?mode=ro" +
+	roDSN := sqliteFileURI(path) + "?mode=ro" +
 		"&_pragma=busy_timeout(5000)&_pragma=query_only(1)" +
 		"&_pragma=temp_store(2)&_pragma=cache_size(-20000)&_pragma=mmap_size(67108864)"
 	ro, err := sql.Open("sqlite", roDSN)
@@ -658,6 +658,19 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 	s.presenceWG.Add(1)
 	go s.presenceLoop()
 	return s, nil
+}
+
+// sqliteURIPathEscaper escapes the characters that terminate or reparse a URI
+// path component. DB_PATH is operator-supplied, so a directory such as
+// "data#1" must stay part of the path: unescaped, "#" starts a URI fragment
+// and the read pool silently opens a different file than the writer, which
+// fails every read with "no such table" instead of reporting the bad path.
+// "%" is escaped first so existing escapes cannot be reintroduced.
+var sqliteURIPathEscaper = strings.NewReplacer("%", "%25", "#", "%23", "?", "%3F")
+
+// sqliteFileURI returns the "file:" URI for a SQLite database path.
+func sqliteFileURI(path string) string {
+	return "file:" + sqliteURIPathEscaper.Replace(filepath.ToSlash(path))
 }
 
 func (s *Store) Close() error {
