@@ -11,6 +11,8 @@ COPY src/frontend/package.json src/frontend/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter botlink-frontend...
 COPY src/frontend src/frontend
+# pnpm build runs scripts/precompress.mjs (the .gz siblings the Go server serves).
+COPY scripts scripts
 RUN pnpm --filter botlink-frontend build
 
 # ---- Stage 2: build the Go server (pure Go, no CGO) ------------------------
