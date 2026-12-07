@@ -155,7 +155,9 @@ export function useGroupDetail(id: GroupId | null, live = false) {
       return Date.now() - last > 60_000 ? 10_000 : 2500;
     },
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    // A live stream already pushes every change, so a focus refetch would only
+    // duplicate a GET; without a stream the focus refetch stays as a recovery.
+    refetchOnWindowFocus: !live,
   });
 }
 
@@ -731,6 +733,7 @@ export function useAgentRuns(groupId: number | null) {
     queryFn: () => (groupId === null ? [] : managedApi.listAgentRuns(groupId)),
     enabled: groupId !== null,
     refetchInterval: 5000,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -770,6 +773,7 @@ export function useGroupHealth(groupId: GroupId | null, enabled = true) {
       groupId === null ? Promise.resolve(null) : apiGetGroupHealth(groupId),
     enabled: groupId !== null && enabled,
     refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -788,6 +792,7 @@ export function useManagedAgentUsage(
         : managedApi.getManagedAgentUsage(groupId, botId),
     enabled: groupId !== null && botId !== null,
     refetchInterval: 10000,
+    refetchIntervalInBackground: false,
   });
 }
 
