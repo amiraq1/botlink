@@ -1,5 +1,10 @@
 # BOTLINK — Performance Report (Before vs After)
 
+> **Round 2 (2026-12-07).** The numbers below are round 1. Round 2 adds build-time precompressed
+> assets, an admin-only font stylesheet, SSE-friendly React Query defaults, pinned static content
+> types, stat ETags and a CI bundle budget. Its before/after tables and rejected candidates live in
+> [`PERFORMANCE-AUDIT-2026-12-07.md`](../PERFORMANCE-AUDIT-2026-12-07.md); the summary is at §7 here.
+
 Measured on the same machine (Windows 11, i7-1255U, 12 threads) with Go 1.27.4 and Node 24 /
 pnpm 10.26.1. The frontend comparison uses production builds.
 
@@ -181,3 +186,75 @@ pnpm typecheck && pnpm check && pnpm test && pnpm build
 Fresh benchmarks live in `internal/store/bench_test.go` and `internal/server/bench_test.go`.
 For a fair comparison, run the benchmark files against `git worktree add <dir> HEAD` and alternate
 runs; keep `-benchtime` at 2 s (short windows are dominated by warm-up).
+
+---
+
+## 7. Round 2 — 2026-12-07
+
+Full detail (per-item evidence, rejected work, owner decisions) in
+[`PERFORMANCE-AUDIT-2026-12-07.md`](../PERFORMANCE-AUDIT-2026-12-07.md).
+
+### 7.1 Bytes per cold route (gzip)
+
+`before` is gzip level 1 (the old on-the-fly `BestSpeed` path) over the pre-change import graph;
+`after` is gzip level 9 over the post-change graph, served from `*.gz` siblings written by
+`scripts/precompress.mjs` during `pnpm build`.
+
+| Route (JS + CSS it loads) | Before | After | Δ |
+| --- | ---: | ---: | ---: |
+| shared graph | 128,801 B | 112,372 B | **−12.8 %** |
+| `/a/$token` | 140,764 B | 123,724 B | **−12.1 %** |
+| `/admin/g/$id` | 198,365 B | 174,247 B | **−12.2 %** |
+
+The room also stopped requesting the Figtree face (**27,676 B**) that its reply textarea pulled in
+through `font-body`: `@font-face` for Space Grotesk / Figtree / IBM Plex Sans Arabic now lives in
+`src/frontend/src/styles/fonts-admin.css`, imported by the lazily loaded `AdminGate`. JetBrains Mono
+stays in the shared stylesheet because the room's `STATUS:` headline uses it. Shared CSS: 66,392 B →
+65,685 B raw, 12,412 B → 12,249 B gzip.
+
+### 7.2 HTTP layer
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Entry chunk to a gzip client | 3,490 B, level 1, chunked | **3,320 B**, level 9, `Content-Length` |
+| Compression cost per asset request | 231 µs, 102,325 B/op | **159 µs, 10,893 B/op** |
+| `Range: bytes=0-99` | 206 | 206 (still the plain file) |
+| `If-None-Match` on `/assets/*` and the SPA shell | no ETag (Last-Modified only) | `304`, 0 bytes |
+| `.woff2` `Content-Type` without a system MIME table | `application/octet-stream` (blocked by `nosniff`) | **`font/woff2`** |
+
+The gzip middleware is untouched: it still skips SSE, `HEAD`, `Range` and already-encoded
+responses, and the precompressed branch only runs for GET without `Range`. `Vary: Accept-Encoding`
+is emitted once.
+
+### 7.3 React Query (deterministic request counts)
+
+| Scenario | Before | After |
+| --- | ---: | ---: |
+| Group chat, SSE healthy, window focus | 1 group `GET` per focus | **0** |
+| Group chat, hidden tab, per minute | 24 polls | **0** |
+| Same query remounted within 30 s | 1 `GET` | **0** (`staleTime: 30s`) |
+
+Defaults live in `src/frontend/src/lib/queryClient.ts` and are unit-tested. `useGroups` (no stream)
+keeps `refetchOnWindowFocus: true`.
+
+### 7.4 SQLite
+
+`TestQueryPlansUseIndexesAtScale` seeds 50 groups × 5 members × 500 messages (25,000 messages) and
+asserts the plans: `list groups` uses `idx_members_group_mock` and a covering
+`idx_messages_group` subquery, both detail cursors use `idx_messages_group (group_id=? AND id…?)`,
+the room page uses `idx_messages_group`, and the count is a covering index. No schema change was
+needed or made. PRAGMAs, read-pool sizing and the idle no-op prune path are unchanged from round 1.
+
+### 7.5 Gates
+
+| Gate | Result |
+| --- | --- |
+| `gofmt -l cmd internal` | empty |
+| `go vet ./...` | pass |
+| `go test ./...` | pass |
+| `go test -race ./...` | **not runnable on this Windows host** (`cgo: C compiler "gcc" not found`); CI runs it |
+| `pnpm typecheck` | pass |
+| `pnpm test` | 45/45 |
+| `pnpm build` | pass (`precompress: 19 asset(s), 703,351 B → 203,590 B`) |
+| `pnpm budget` | pass (new CI gate) |
+| `pnpm check` | fails on this checkout only: CRLF working copy vs LF repository for files this round did not touch; `biome check --formatter-enabled=false` is clean on the changed files |

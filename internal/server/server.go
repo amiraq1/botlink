@@ -1664,7 +1664,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		http.ServeFile(w, r, candidate)
+		serveStaticFile(w, r, candidate, info)
 		return
 	}
 	// A missing hashed asset is a real 404. Answering it with the SPA shell
@@ -1676,12 +1676,13 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	index := filepath.Join(dist, "index.html")
-	if _, err := os.Stat(index); err != nil {
+	indexInfo, err := os.Stat(index)
+	if err != nil || indexInfo.IsDir() {
 		writeError(w, http.StatusServiceUnavailable, "frontend not built: run pnpm build first")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeFile(w, r, index)
+	serveStaticFile(w, r, index, indexInfo)
 }
 
 func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request) {

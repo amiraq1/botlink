@@ -6,6 +6,7 @@ import { authKey, useIsAdmin } from "@/hooks/useAdminQueries";
 import { ApiError, login } from "@/lib/api";
 import { formatNumberAr } from "@/lib/convert";
 import { useQueryClient } from "@tanstack/react-query";
+import "@/styles/fonts-admin.css";
 import { Bot, Lock, ShieldCheck } from "lucide-react";
 import {
   type FormEvent,

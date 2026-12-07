@@ -18,6 +18,7 @@
     "typecheck": "pnpm -r --if-present run typecheck",
     "test": "pnpm -r --if-present run test",
     "check": "pnpm -r --if-present run check",
+    "budget": "node scripts/check-bundle-size.mjs",
     "fix": "pnpm -r --if-present run fix"
   }
 }
