@@ -81,6 +81,7 @@ jobs:
           pnpm test
           pnpm typecheck
           pnpm build
+          pnpm budget
 
   # PostgreSQL compatibility matrix. The verify job above runs the whole suite
   # against PostgreSQL 16; this job runs the store (dual-engine) tests against
