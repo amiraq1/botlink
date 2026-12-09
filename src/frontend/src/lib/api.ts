@@ -67,6 +67,8 @@ export interface Group {
   directedStreak?: number;
   /** Timestamp of the last mention-directed turn (0 when none). */
   lastHandoffAt?: Timestamp;
+  /** Optional per-run cost ceiling in micro-USD (0 = unlimited). */
+  budgetMicros?: number;
   turnMode: TurnMode;
   topic: string;
   sharedContext?: string;
@@ -152,6 +154,8 @@ export interface GroupSummary {
   updatedAt: Timestamp;
   turnSeq: number;
   maxTurns: number;
+  endReason?: string;
+  budgetMicros?: number;
 }
 
 export interface MemberInput {
@@ -170,6 +174,7 @@ export interface CreateGroupInput {
   mockDelaySec?: number;
   description: string;
   maxTurns: number;
+  budgetMicros?: number;
 }
 
 export interface MemberView {
@@ -396,6 +401,58 @@ export async function getGroupDetail(
 export async function createGroup(input: CreateGroupInput): Promise<GroupId> {
   const res = await post<{ id: GroupId }>("/api/admin/groups", input);
   return res.id;
+}
+
+export interface RunRow {
+  id: number;
+  groupId: number;
+  status: string;
+  endReason?: string;
+  endNote?: string;
+  tokensTotal?: number;
+  costMicros?: number;
+  budgetMicros?: number;
+  startedAt: number;
+  endedAt?: number;
+}
+
+export interface TurnRow {
+  id: number;
+  runId: number;
+  groupId: number;
+  memberId: string;
+  seq: number;
+  model?: string;
+  output?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  latencyMs?: number;
+  costMicros?: number;
+  timeout?: boolean;
+  retries?: number;
+  repetitionScore?: number;
+  createdAt: number;
+}
+
+export async function listGroupRuns(
+  id: GroupId,
+  limit = 50,
+): Promise<RunRow[]> {
+  return request<RunRow[]>(`/api/admin/groups/${id}/runs?limit=${limit}`);
+}
+
+export async function listRunTurns(
+  runId: number,
+  limit = 500,
+): Promise<TurnRow[]> {
+  return request<TurnRow[]>(`/api/admin/runs/${runId}/turns?limit=${limit}`);
+}
+
+export async function setGroupBudget(
+  id: GroupId,
+  budgetMicros: number,
+): Promise<void> {
+  await post(`/api/admin/groups/${id}/budget`, { budgetMicros });
 }
 
 export async function getGroupHealth(

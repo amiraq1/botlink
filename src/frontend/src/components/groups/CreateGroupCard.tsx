@@ -78,6 +78,7 @@ export default function CreateGroupCard() {
   const [topic, setTopic] = useState("");
   const [turnMode, setTurnMode] = useState<TurnMode>(TurnMode.auto_round_robin);
   const [maxTurns, setMaxTurns] = useState(String(DEFAULT_MAX_TURNS));
+  const [budgetUsd, setBudgetUsd] = useState("");
   const [bots, setBots] = useState(presetBots);
 
   const [submitted, setSubmitted] = useState(false);
@@ -160,6 +161,10 @@ export default function CreateGroupCard() {
         topic: topic.trim(),
         turnMode,
         maxTurns: numberToBigint(parsedTurns),
+        budgetMicros:
+          budgetUsd.trim() === ""
+            ? undefined
+            : Math.round(Number(budgetUsd) * 1_000_000),
         members: bots.map((b) => ({
           name: b.name.trim(),
           roleTitle: b.roleTitle.trim(),
@@ -371,6 +376,30 @@ export default function CreateGroupCard() {
               {maxTurnsErrorRaw}
             </p>
           ) : null}
+          <div className="space-y-1.5">
+            <label
+              htmlFor={`${uid}-budget`}
+              className="block text-xs font-semibold text-foreground-secondary"
+            >
+              سقف الكلفة (USD) — اختياري
+            </label>
+            <input
+              id={`${uid}-budget`}
+              data-ocid="groups.budget_input"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              step="0.01"
+              value={budgetUsd}
+              onChange={(e) => setBudgetUsd(e.target.value)}
+              className={cn(fieldClass, "max-w-32 text-center")}
+              dir="ltr"
+              placeholder="0"
+            />
+            <p className="text-2xs text-muted-foreground">
+              ٠ = بدون سقف. يتوقف التشغيل تلقائياً عند بلوغ السقف.
+            </p>
+          </div>
           <p className="text-2xs text-muted-foreground">
             تتوقف المجموعة تلقائياً عند بلوغ هذا العدد من الأدوار.
           </p>

@@ -1531,6 +1531,7 @@ func (s *Store) RetryAgentRun(ctx context.Context, runID int64, nowMs int64) (*A
 // exactly like SubmitBotReply.
 func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurnSeq int64, rawContent string, usage AgentUsage, nowMs int64) (bool, error) {
 	accepted := false
+	var pendingTurn *Turn
 	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		r, err := loadAgentRun(ctx, conn, runID)
 		if err != nil {
@@ -1680,11 +1681,30 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 		if err := recordRoomUsageTx(ctx, conn, r.GroupID, r.BotID, seq, recTokens, recCost, nowMs); err != nil {
 			return err
 		}
+		turn, runCost, err := s.applyRunUsageTx(ctx, conn, g, m.BotID, r.Model, "", content,
+			nowMs-g.TurnStartedAt, 0, false, recTokens, recCost, nowMs)
+		if err != nil {
+			return err
+		}
+		stopped, err := s.applyBudgetStopTx(ctx, conn, g, runCost, nowMs)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			if err := s.saveGroup(ctx, conn, g); err != nil {
+				return err
+			}
+		}
+		pendingTurn = turn
 		accepted = true
 		return nil
 	})
 	if errors.Is(err, errRunStale) {
 		return false, nil
+	}
+	if pendingTurn != nil {
+		s.enqueueTurn(*pendingTurn)
+		s.rememberTurn(pendingTurn.RunID, pendingTurn.Output)
 	}
 	return accepted, err
 }

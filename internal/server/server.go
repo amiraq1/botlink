@@ -300,6 +300,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/groups/{id}", s.requireAdmin(s.handleGetGroup))
 	s.mux.HandleFunc("DELETE /api/admin/groups/{id}", s.requireAdmin(s.handleDeleteGroup))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/health", s.requireAdmin(s.handleGetGroupHealth))
+	s.mux.HandleFunc("GET /api/admin/groups/{id}/runs", s.requireAdmin(s.handleListGroupRuns))
+	s.mux.HandleFunc("GET /api/admin/runs/{runId}/turns", s.requireAdmin(s.handleListRunTurns))
+	s.mux.HandleFunc("POST /api/admin/groups/{id}/budget", s.requireAdmin(s.handleSetGroupBudget))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events.jsonl", s.requireAdmin(s.handleExportGroupEventsJSONL))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events", s.requireAdmin(s.handleGroupEvents))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/leader-message", s.requireAdmin(s.handleLeaderMessage))
@@ -1308,6 +1311,65 @@ func (s *Server) handleSetMaxTurns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetMaxTurns(r.Context(), id, body.MaxTurns, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListGroupRuns(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	limit := int64(50)
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	runs, err := s.store.ListRuns(r.Context(), id, limit)
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, runs)
+}
+
+func (s *Server) handleListRunTurns(w http.ResponseWriter, r *http.Request) {
+	runID, err := strconv.ParseInt(r.PathValue("runId"), 10, 64)
+	if err != nil || runID < 1 {
+		writeError(w, http.StatusBadRequest, "invalid run id")
+		return
+	}
+	limit := int64(200)
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	turns, err := s.store.ListTurns(r.Context(), runID, limit)
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, turns)
+}
+
+func (s *Server) handleSetGroupBudget(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	var body struct {
+		BudgetMicros int64 `json:"budgetMicros"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.store.SetGroupBudget(r.Context(), id, body.BudgetMicros, s.nowMs()); err != nil {
 		s.handleStoreErr(w, err)
 		return
 	}

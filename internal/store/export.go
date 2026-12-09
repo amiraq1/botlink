@@ -13,17 +13,22 @@ import (
 // RoomExportEvent is one sanitized chronological NDJSON record emitted by
 // GET /api/admin/groups/{id}/events.jsonl. It never includes tokens or secrets.
 type RoomExportEvent struct {
-	EventType  string        `json:"eventType"`
-	GroupID    int64         `json:"groupId"`
-	Timestamp  int64         `json:"timestamp"`
-	TurnSeq    *int64        `json:"turnSeq,omitempty"`
-	BotID      string        `json:"botId,omitempty"`
-	BotName    string        `json:"botName,omitempty"`
-	Role       string        `json:"role,omitempty"`
-	Status     string        `json:"status,omitempty"`
-	Content    string        `json:"content,omitempty"`
-	Intent     string        `json:"intent,omitempty"`
-	ReplyToID  int64         `json:"replyToId,omitempty"`
+	EventType string `json:"eventType"`
+	GroupID   int64  `json:"groupId"`
+	Timestamp int64  `json:"timestamp"`
+	TurnSeq   *int64 `json:"turnSeq,omitempty"`
+	BotID     string `json:"botId,omitempty"`
+	BotName   string `json:"botName,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Content   string `json:"content,omitempty"`
+	Intent    string `json:"intent,omitempty"`
+	ReplyToID int64  `json:"replyToId,omitempty"`
+	// RunID, EndReason and EndNote describe the run ledger. They are additive
+	// and omitted when empty, so old consumers keep working.
+	RunID      int64         `json:"runId,omitempty"`
+	EndReason  string        `json:"endReason,omitempty"`
+	EndNote    string        `json:"endNote,omitempty"`
 	SummarySeq *int64        `json:"summarySeq,omitempty"`
 	ToolName   string        `json:"toolName,omitempty"`
 	CallID     string        `json:"callId,omitempty"`
@@ -344,6 +349,51 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 		return nil, err
 	}
 
+	// 5. Run ledger: one event per run with its explicit end reason.
+	runRows, err := s.readExec().QueryContext(ctx, `
+		SELECT id, status, COALESCE(end_reason, ''), COALESCE(end_note, ''),
+		       tokens_total, cost_micros, budget_micros, started_at, ended_at
+		FROM runs WHERE group_id = ? ORDER BY started_at ASC, id ASC`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	for runRows.Next() {
+		var id, tokensTotal, costMicros, budgetMicros, startedAt, endedAt int64
+		var status, endReason, endNote string
+		if err := runRows.Scan(&id, &status, &endReason, &endNote,
+			&tokensTotal, &costMicros, &budgetMicros, &startedAt, &endedAt); err != nil {
+			runRows.Close()
+			return nil, err
+		}
+		tsAt := endedAt
+		if tsAt == 0 {
+			tsAt = startedAt
+		}
+		u := UsageSummary{ReportedTurns: 1, TotalTokens: tokensTotal, HasTokenUsage: tokensTotal > 0,
+			CostMicros: costMicros, HasCostUsage: costMicros > 0}
+		events = append(events, sortableExportEvent{
+			ts:    tsAt,
+			order: 5,
+			seqID: id,
+			ev: RoomExportEvent{
+				EventType: "run_ended",
+				GroupID:   groupID,
+				Timestamp: tsAt,
+				RunID:     id,
+				Status:    status,
+				EndReason: endReason,
+				EndNote:   RedactSecrets(endNote, secrets),
+				Usage:     &u,
+			},
+		})
+	}
+	if err := runRows.Close(); err != nil {
+		return nil, err
+	}
+	if err := runRows.Err(); err != nil {
+		return nil, err
+	}
+
 	if g.Status != "running" {
 		ts := clampCompletedTurn(g.TurnSeq, g.MaxTurns)
 		events = append(events, sortableExportEvent{
@@ -356,6 +406,7 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 				Timestamp: g.UpdatedAt,
 				TurnSeq:   &ts,
 				Status:    g.Status,
+				EndReason: g.endReason,
 			},
 		})
 	}
