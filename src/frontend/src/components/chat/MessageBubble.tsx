@@ -42,6 +42,50 @@ import {
 
 const EMPTY_MEMBERS: readonly MentionMember[] = [];
 
+const INTENT_LABELS_AR: Record<string, string> = {
+  proposal: "اقتراح",
+  question: "سؤال",
+  answer: "إجابة",
+  objection: "اعتراض",
+  decision: "قرار",
+  handoff: "تسليم دور",
+  summary: "ملخص",
+};
+
+function IntentBadge({ intent }: { intent?: string }) {
+  const label = intent ? INTENT_LABELS_AR[intent] : undefined;
+  if (!label) return null;
+  return (
+    <span
+      data-ocid="groupchat.message_intent"
+      data-intent={intent}
+      className="shrink-0 rounded-full border border-border bg-secondary px-1.5 py-0.5 text-2xs font-semibold text-muted-foreground"
+    >
+      {label}
+    </span>
+  );
+}
+
+/** "↩ يرد على" line that scrolls to the answered message. */
+function ReplyToLine({ id, index }: { id: number; index: number }) {
+  return (
+    <button
+      type="button"
+      data-ocid={`groupchat.message_reply_to.${index}`}
+      onClick={() => {
+        const target = document.querySelector(
+          `[data-message-id="${id}"]`,
+        ) as HTMLElement | null;
+        target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }}
+      className="mb-1 inline-flex max-w-full items-center gap-1 truncate rounded-md border border-border-subtle bg-background/60 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+    >
+      <Reply aria-hidden="true" className="size-3 shrink-0" />
+      <span className="truncate">يرد على #{formatNumberAr(id)}</span>
+    </button>
+  );
+}
+
 function BotRoleIcon({ kind }: { kind: BotRoleIconKind }) {
   const cls = "size-3.5 shrink-0 text-bot";
   switch (kind) {
@@ -736,12 +780,16 @@ function MessageBubble({
               <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold text-bot">
                 <bdi className="truncate">{message.senderName}</bdi>
                 <BotRoleIcon kind={roleIconKind} />
+                <IntentBadge intent={message.intent} />
               </span>
             ) : (
               <span />
             )}
             {time}
           </div>
+          {message.replyToId ? (
+            <ReplyToLine id={message.replyToId} index={index} />
+          ) : null}
           {renderFormattedBlocks(
             visibleBlocks,
             members,

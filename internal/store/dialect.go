@@ -511,6 +511,43 @@ CREATE INDEX IF NOT EXISTS idx_room_usage_group_bot ON room_usage_records(group_
 `)
 			},
 		},
+		{
+			version: 16,
+			name:    "016_message_envelope_and_group_notes",
+			apply: func(ctx context.Context, tx *sql.Tx) error {
+				msgCols := [][2]string{
+					{"intent", "TEXT NOT NULL DEFAULT ''"},
+					{"reply_to_id", "BIGINT NOT NULL DEFAULT 0"},
+					{"addressed_to", "TEXT NOT NULL DEFAULT ''"},
+				}
+				for _, c := range msgCols {
+					if err := pgEnsureColumn(ctx, tx, "messages", c[0], c[1]); err != nil {
+						return err
+					}
+				}
+				grpCols := [][2]string{
+					{"directed_streak", "BIGINT NOT NULL DEFAULT 0"},
+					{"last_handoff_at", "BIGINT NOT NULL DEFAULT 0"},
+				}
+				for _, c := range grpCols {
+					if err := pgEnsureColumn(ctx, tx, "groups", c[0], c[1]); err != nil {
+						return err
+					}
+				}
+				return execAll(ctx, tx, `
+CREATE TABLE IF NOT EXISTS group_notes (
+  id BIGSERIAL PRIMARY KEY,
+  group_id BIGINT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  bot_id TEXT NOT NULL DEFAULT '',
+  bot_name TEXT NOT NULL DEFAULT '',
+  turn_seq BIGINT NOT NULL DEFAULT 0,
+  content TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL DEFAULT 0
+);`, `
+CREATE INDEX IF NOT EXISTS idx_group_notes_group ON group_notes(group_id, id DESC);
+`)
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -566,6 +603,7 @@ func resetPostgresSequencesTx(ctx context.Context, conn sqlExecutor) error {
 		"group_skills",
 		"group_summaries",
 		"room_usage_records",
+		"group_notes",
 	}
 	for _, tbl := range tables {
 		if _, err := conn.ExecContext(ctx,

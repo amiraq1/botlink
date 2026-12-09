@@ -478,9 +478,17 @@ func clampCompletedTurn(turnSeq, maxTurns int64) int64 {
 	return turnSeq
 }
 
+// replyEnvelope is the additive metadata submitted with a bot reply.
+// AddressedTo is always derived on the server from @mentions.
+type replyEnvelope struct {
+	Intent      string
+	ReplyToID   int64
+	AddressedTo []string
+}
+
 // advanceGroupAfterBotReplyTx updates turn/round state and cancels superseded
 // pending tool calls after botID submits a reply (real, managed, or mock).
-func advanceGroupAfterBotReplyTx(ctx context.Context, conn sqlExecutor, g *Group, ms []Member, botID, content string, nowMs int64) error {
+func advanceGroupAfterBotReplyTx(ctx context.Context, conn sqlExecutor, g *Group, ms []Member, botID, content string, env replyEnvelope, nowMs int64) error {
 	prevStatus := g.Status
 	g.SkipStreak = 0
 	if g.TurnMode == "parallel" {
@@ -494,7 +502,26 @@ func advanceGroupAfterBotReplyTx(ctx context.Context, conn sqlExecutor, g *Group
 		maybeNoteMaxTurnsAlert(ctx, prevStatus, g, nowMs)
 		return cancelPendingToolCallsTx(ctx, conn, g.ID, nowMs)
 	}
-	advanceAfterReplyWithContent(g, ms, content, nowMs)
+	directedTo := ""
+	if g.TurnMode == "auto_round_robin" {
+		if target := pickDirectedTarget(env.AddressedTo, ms, botID, nowMs); target != "" {
+			if g.DirectedStreak >= directedStreakLimit {
+				// Loop guard: one system event, then silent fallback to rotation.
+				if _, err := insertMessage(ctx, conn, &Message{
+					GroupID: g.ID, TurnSeq: nil, SenderBotID: "system",
+					SenderName: "النظام", SenderColor: "#6B7280", Role: "bot",
+					Content:   "توقّف توجيه الدور المتتالي بعد 3 توجيهات؛ عاد الدور التلقائي.",
+					CreatedAt: nowMs,
+				}); err != nil {
+					return err
+				}
+				g.DirectedStreak = 0
+			} else {
+				directedTo = target
+			}
+		}
+	}
+	advanceAfterReplyWithContent(g, ms, content, directedTo, nowMs)
 	maybeNoteMaxTurnsAlert(ctx, prevStatus, g, nowMs)
 	return cancelPendingToolCallsTx(ctx, conn, g.ID, nowMs)
 }
@@ -538,7 +565,7 @@ func isReviewApproval(content string) bool {
 	return reviewApproveRe.MatchString(content)
 }
 
-func advanceAfterReplyWithContent(g *Group, ms []Member, content string, nowMs int64) {
+func advanceAfterReplyWithContent(g *Group, ms []Member, content, directedTo string, nowMs int64) {
 	newSeq := g.TurnSeq + 1
 	g.TurnEpoch++ // a new turn assignment
 	if newSeq > g.MaxTurns {
@@ -554,8 +581,23 @@ func advanceAfterReplyWithContent(g *Group, ms []Member, content string, nowMs i
 	case "auto_round_robin":
 		g.Status = "running"
 		g.TurnSeq = newSeq
-		g.CurrentTurnBotID = nextAutoSpeaker(ms, g.CurrentTurnBotID, nowMs)
-		g.TurnQueue = []string{}
+		if directedTo != "" {
+			// A mention-directed turn: the named member speaks next, the rest
+			// keep their circular order in the queue, then rotation resumes.
+			g.DirectedStreak++
+			g.LastHandoffAt = nowMs
+			id := directedTo
+			g.CurrentTurnBotID = &id
+			g.TurnQueue = rotationAfter(ms, id)
+		} else if next, rest := popQueue(g.TurnQueue, ms); next != nil {
+			g.DirectedStreak = 0
+			g.CurrentTurnBotID = next
+			g.TurnQueue = rest
+		} else {
+			g.DirectedStreak = 0
+			g.CurrentTurnBotID = nextAutoSpeaker(ms, g.CurrentTurnBotID, nowMs)
+			g.TurnQueue = []string{}
+		}
 		g.TurnStartedAt = nowMs
 		g.UpdatedAt = nowMs
 	case "review":
@@ -1616,6 +1658,22 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 	if err != nil {
 		return nil, err
 	}
+	notes, err := loadSharedNotes(ctx, s.readExec(), m.GroupID, 50)
+	if err != nil {
+		return nil, err
+	}
+	// A bot never sees its own note twice: shared notes are for peers.
+	filtered := notes[:0]
+	for _, n := range notes {
+		if n.BotID != m.BotID {
+			filtered = append(filtered, n)
+		}
+	}
+	notes = filtered
+	if notes == nil {
+		notes = []SharedNote{}
+	}
+	peerContext := buildPeerContext(msgs, ms, g, m.BotID, nowMs)
 	yourTurn := botHoldsTurn(g, m.BotID)
 	memberTools, err := s.GetToolsForMember(ctx, m.GroupID, m.BotID)
 	if err != nil {
@@ -1653,7 +1711,8 @@ func (s *Store) GetRoomState(ctx context.Context, token string, nowMs int64) (*R
 		RolePrompt: m.RolePrompt, GroupName: g.Name, TurnMode: g.TurnMode,
 		OnlineNames: onlineNames, TurnSeq: g.TurnSeq, MaxTurns: g.MaxTurns,
 		Topic: g.Topic, SharedContext: g.SharedContext, Skills: roomSkills,
-		Summaries: roomSummaries, IsYourTurn: yourTurn, Messages: msgs, Tools: memberTools,
+		Summaries: roomSummaries, SharedNotes: notes, PeerContext: peerContext,
+		IsYourTurn: yourTurn, Messages: msgs, Tools: memberTools,
 	}, nil
 }
 
@@ -2154,9 +2213,26 @@ func (s *Store) SubmitBotReply(ctx context.Context, token string, expectedTurnSe
 	return accepted, err
 }
 
+// ReplyInput carries an optional additive envelope with a bot reply.
+type ReplyInput struct {
+	ExpectedTurnSeq int64
+	Content         string
+	Intent          string
+	ReplyToID       int64
+}
+
 // SubmitBotReplyWithUsage atomically validates and records a bot reply along
 // with optional token/cost metadata when accepted.
 func (s *Store) SubmitBotReplyWithUsage(ctx context.Context, token string, expectedTurnSeq int64, rawContent string, rawUsage ReplyUsageInput, nowMs int64) (bool, *UsageTokens, *UsageCost, error) {
+	return s.SubmitBotReplyWithEnvelope(ctx, token,
+		ReplyInput{ExpectedTurnSeq: expectedTurnSeq, Content: rawContent}, rawUsage, nowMs)
+}
+
+// SubmitBotReplyWithEnvelope accepts the optional envelope fields (intent,
+// replyToId) in addition to the plain reply. AddressedTo is always derived on
+// the server from @mentions, and a trailing HANDOFF:/QUESTION: line is parsed
+// and stripped before storage.
+func (s *Store) SubmitBotReplyWithEnvelope(ctx context.Context, token string, in ReplyInput, rawUsage ReplyUsageInput, nowMs int64) (bool, *UsageTokens, *UsageCost, error) {
 	tokens, cost, err := ValidateReplyUsage(rawUsage)
 	if err != nil {
 		return false, nil, nil, err
@@ -2180,18 +2256,46 @@ func (s *Store) SubmitBotReplyWithUsage(ctx context.Context, token string, expec
 		if !botHoldsTurn(g, m.BotID) {
 			return nil
 		}
-		if g.TurnSeq != expectedTurnSeq {
+		if g.TurnSeq != in.ExpectedTurnSeq {
 			return nil
 		}
-		content := Sanitize(rawContent)
+		directiveIntent, directiveTarget, stripped := stripEnvelopeDirective(in.Content)
+		content := Sanitize(stripped)
+		if content == "" {
+			// Never lose a reply whose whole body was the directive line.
+			content = Sanitize(in.Content)
+		}
 		if content == "" {
 			return nil
 		}
+		intent := NormalizeIntent(in.Intent)
+		if directiveIntent != "" {
+			intent = directiveIntent
+		}
+		envelopeMembers, err := s.loadMembersLive(ctx, conn, m.GroupID, nowMs)
+		if err != nil {
+			return err
+		}
+		addressed := deriveAddressedTo(content, envelopeMembers, m.BotID)
+		if directiveTarget != "" {
+			if target := resolveMemberTarget(directiveTarget, envelopeMembers, m.BotID); target != nil {
+				// Prepend the directed target without duplicating it.
+				filtered := make([]string, 0, len(addressed))
+				for _, id := range addressed {
+					if id != target.BotID {
+						filtered = append(filtered, id)
+					}
+				}
+				addressed = append([]string{target.BotID}, filtered...)
+			}
+		}
+		replyTo := lookupReplyTarget(ctx, conn, m.GroupID, in.ReplyToID)
 		seq := g.TurnSeq
 		if _, err := insertMessage(ctx, conn, &Message{
 			GroupID: m.GroupID, TurnSeq: &seq, SenderBotID: m.BotID,
 			SenderName: m.Name, SenderColor: m.AccentColor, Role: "bot",
-			Content: content, CreatedAt: nowMs,
+			Content: content, Intent: intent, ReplyToID: replyTo,
+			AddressedTo: addressed, CreatedAt: nowMs,
 		}); err != nil {
 			return err
 		}
@@ -2205,7 +2309,8 @@ func (s *Store) SubmitBotReplyWithUsage(ctx context.Context, token string, expec
 		if err != nil {
 			return err
 		}
-		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content, nowMs); err != nil {
+		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content,
+			replyEnvelope{Intent: intent, ReplyToID: replyTo, AddressedTo: addressed}, nowMs); err != nil {
 			return err
 		}
 		if err := s.saveGroup(ctx, conn, g); err != nil {

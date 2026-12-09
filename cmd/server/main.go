@@ -110,6 +110,13 @@ func main() {
 		}
 		store.SetMessageRetention(n)
 	}
+	if raw := os.Getenv("PEER_CONTEXT_MESSAGES"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1 || n > 30 {
+			logger.Fatal("PEER_CONTEXT_MESSAGES must be an integer between 1 and 30")
+		}
+		store.SetPeerContextLimit(n)
+	}
 	turnTimeoutSec := int64(store.DefaultTurnTimeoutSec)
 	if raw := os.Getenv("TURN_TIMEOUT_SEC"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)

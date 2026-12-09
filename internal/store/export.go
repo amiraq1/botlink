@@ -22,6 +22,8 @@ type RoomExportEvent struct {
 	Role       string        `json:"role,omitempty"`
 	Status     string        `json:"status,omitempty"`
 	Content    string        `json:"content,omitempty"`
+	Intent     string        `json:"intent,omitempty"`
+	ReplyToID  int64         `json:"replyToId,omitempty"`
 	SummarySeq *int64        `json:"summarySeq,omitempty"`
 	ToolName   string        `json:"toolName,omitempty"`
 	CallID     string        `json:"callId,omitempty"`
@@ -147,7 +149,8 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 
 	// 1. Messages (including skips/cooldown system messages and status events).
 	msgRows, err := s.readExec().QueryContext(ctx, `
-		SELECT id, turn_seq, sender_bot_id, sender_name, role, content, created_at
+		SELECT id, turn_seq, sender_bot_id, sender_name, role, content,
+		       COALESCE(intent, ''), COALESCE(reply_to_id, 0), created_at
 		FROM messages WHERE group_id = ? ORDER BY created_at ASC, id ASC`, groupID)
 	if err != nil {
 		return nil, err
@@ -156,7 +159,9 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 		var id, createdAt int64
 		var turnSeq sql.NullInt64
 		var senderBotID, senderName, role, content string
-		if err := msgRows.Scan(&id, &turnSeq, &senderBotID, &senderName, &role, &content, &createdAt); err != nil {
+		var intent string
+		var replyToID int64
+		if err := msgRows.Scan(&id, &turnSeq, &senderBotID, &senderName, &role, &content, &intent, &replyToID, &createdAt); err != nil {
 			msgRows.Close()
 			return nil, err
 		}
@@ -185,6 +190,8 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 				BotName:   senderName,
 				Role:      role,
 				Content:   RedactSecrets(content, secrets),
+				Intent:    intent,
+				ReplyToID: replyToID,
 			},
 		})
 	}

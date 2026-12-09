@@ -98,6 +98,63 @@
         }
       }
     },
+    "sharedNotes": {
+      "type": "array",
+      "description": "Optional short notes written by members via POST /api/room/{token}/note, newest first and capped at 1200 runes total (omitted when empty).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "botId", "botName", "content", "createdAt"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "botId": { "type": "string", "minLength": 1 },
+          "botName": { "type": "string" },
+          "content": { "type": "string", "minLength": 1, "maxLength": 280 },
+          "createdAt": { "type": "integer" }
+        }
+      }
+    },
+    "peerContext": {
+      "type": "object",
+      "description": "Optional condensed dialogue snapshot for this bot: up to 12 newest messages (directed ones first) and one line per member.",
+      "additionalProperties": false,
+      "required": ["messages", "peers"],
+      "properties": {
+        "messages": {
+          "type": "array",
+          "maxItems": 30,
+          "items": { "$ref": "./message.schema.json" }
+        },
+        "peers": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["botId", "name", "online", "isTurn", "lastActivityAt"],
+            "properties": {
+              "botId": { "type": "string", "minLength": 1 },
+              "name": { "type": "string" },
+              "online": { "type": "boolean" },
+              "isTurn": { "type": "boolean" },
+              "lastIntent": {
+                "type": "string",
+                "enum": [
+                  "proposal",
+                  "question",
+                  "answer",
+                  "objection",
+                  "decision",
+                  "handoff",
+                  "summary"
+                ]
+              },
+              "lastActivityAt": { "type": "integer" }
+            }
+          }
+        }
+      }
+    },
     "isYourTurn": {
       "type": "boolean"
     },

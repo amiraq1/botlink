@@ -32,6 +32,14 @@ function MessageItem({
     >
       <p className="font-mono text-xs font-extrabold text-foreground">
         {label}
+        {message.toYou ? (
+          <span
+            data-ocid={`room.message.to_you.${index}`}
+            className="ms-2 border border-foreground px-1.5 py-0.5 text-2xs"
+          >
+            TO YOU
+          </span>
+        ) : null}
       </p>
       <p
         dir="auto"

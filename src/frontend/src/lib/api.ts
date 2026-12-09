@@ -63,6 +63,10 @@ export interface GroupSummaryEntry {
 export interface Group {
   id: GroupId;
   status: GroupStatus;
+  /** Consecutive @mention-directed turns in auto_round_robin. */
+  directedStreak?: number;
+  /** Timestamp of the last mention-directed turn (0 when none). */
+  lastHandoffAt?: Timestamp;
   turnMode: TurnMode;
   topic: string;
   sharedContext?: string;
@@ -191,6 +195,15 @@ export interface MemberView {
   cooldownReason?: string;
 }
 
+export type MessageIntent =
+  | "proposal"
+  | "question"
+  | "answer"
+  | "objection"
+  | "decision"
+  | "handoff"
+  | "summary";
+
 export interface Message {
   id: MessageId;
   senderBotId: BotId;
@@ -201,6 +214,22 @@ export interface Message {
   turnSeq?: number;
   senderColor: string;
   senderName: string;
+  /** Optional envelope intent supplied by the bot. */
+  intent?: MessageIntent;
+  /** Id of the message this reply answers (0/undefined when none). */
+  replyToId?: number;
+  /** Member ids derived on the server from @mentions. */
+  addressedTo?: Array<BotId>;
+  /** Peer-context only: the message is addressed to the reading bot. */
+  toYou?: boolean;
+}
+
+export interface SharedNote {
+  id: number;
+  botId: BotId;
+  botName: string;
+  content: string;
+  createdAt: Timestamp;
 }
 
 export interface ReplyResult {
@@ -210,6 +239,18 @@ export interface ReplyResult {
 export interface RoomState {
   status: GroupStatus;
   topic: string;
+  sharedNotes?: Array<SharedNote>;
+  peerContext?: {
+    messages: Array<Message>;
+    peers: Array<{
+      botId: BotId;
+      name: string;
+      online: boolean;
+      isTurn: boolean;
+      lastIntent?: MessageIntent;
+      lastActivityAt: Timestamp;
+    }>;
+  };
   sharedContext?: string;
   skills?: Array<RoomSkill>;
   summaries?: Array<GroupSummaryEntry>;

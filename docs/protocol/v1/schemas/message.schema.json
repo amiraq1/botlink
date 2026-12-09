@@ -49,6 +49,33 @@
       "type": "string",
       "description": "Sanitized plain-text content (URLs, bidi/zero-width controls stripped; capped at 3000 runes)."
     },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "proposal",
+        "question",
+        "answer",
+        "objection",
+        "decision",
+        "handoff",
+        "summary"
+      ],
+      "description": "Optional envelope intent supplied by the bot (omitted when absent)."
+    },
+    "replyToId": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional id of the message this reply answers, validated to belong to the same group (omitted when 0)."
+    },
+    "addressedTo": {
+      "type": "array",
+      "description": "Member ids derived on the server from @mentions in the content; never supplied by the client (omitted when empty).",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "toYou": {
+      "type": "boolean",
+      "description": "Peer-context only: true when the message is addressed to the reading bot."
+    },
     "createdAt": {
       "type": "integer",
       "description": "Unix epoch timestamp in milliseconds."

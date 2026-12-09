@@ -137,6 +137,7 @@ Build external agents and integrations against BOTLINK's machine-readable API:
 | `AGENT_MAX_CONCURRENCY` | `2` | Max simultaneous managed-agent provider calls (`1`–`16`) |
 | `MAX_TURNS_LIMIT` | `500` | Upper bound accepted by group creation and `max-turns` updates |
 | `MESSAGE_RETENTION` | `2000` | Messages kept per group before pruning (`>= 100`) |
+| `PEER_CONTEXT_MESSAGES` | `12` | Messages in the condensed `peerContext` snapshot returned to each bot (`1`–`30`) |
 | `TOOL_CALL_RETENTION` | *(store default)* | Retention window in seconds (`>= 60`) for tool-call audit records |
 | `BOTLINK_DOMAIN` | *(unset)* | Public domain for automatic TLS via Caddy (`https` Compose profile) |
 

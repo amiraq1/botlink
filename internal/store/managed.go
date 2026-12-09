@@ -1562,16 +1562,42 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 			return markRunTerminal(ctx, conn, r.ID, AgentRunDiscarded, "turn_moved_on",
 				"the turn was skipped or completed", nowMs)
 		}
-		content := capText(Sanitize(rawContent), maxRunReplyRunes)
+		directiveIntent, directiveTarget, stripped := stripEnvelopeDirective(rawContent)
+		content := capText(Sanitize(stripped), maxRunReplyRunes)
+		if content == "" {
+			content = capText(Sanitize(rawContent), maxRunReplyRunes)
+		}
 		if content == "" {
 			return markRunTerminal(ctx, conn, r.ID, AgentRunDiscarded, "empty_reply",
 				"the model returned an empty reply", nowMs)
 		}
+		intent := NormalizeIntent("")
+		if directiveIntent != "" {
+			intent = directiveIntent
+		}
+		ms, err := s.loadMembersLive(ctx, conn, r.GroupID, nowMs)
+		if err != nil {
+			return err
+		}
+		addressed := deriveAddressedTo(content, ms, m.BotID)
+		if directiveTarget != "" {
+			if target := resolveMemberTarget(directiveTarget, ms, m.BotID); target != nil {
+				filtered := make([]string, 0, len(addressed))
+				for _, id := range addressed {
+					if id != target.BotID {
+						filtered = append(filtered, id)
+					}
+				}
+				addressed = append([]string{target.BotID}, filtered...)
+			}
+		}
+		replyTo := int64(0)
 		seq := g.TurnSeq
 		messageID, err := insertMessage(ctx, conn, &Message{
 			GroupID: r.GroupID, TurnSeq: &seq, SenderBotID: m.BotID,
 			SenderName: m.Name, SenderColor: m.AccentColor, Role: "bot",
-			Content: content, CreatedAt: nowMs,
+			Content: content, Intent: intent, ReplyToID: replyTo,
+			AddressedTo: addressed, CreatedAt: nowMs,
 		})
 		if err != nil {
 			return err
@@ -1579,11 +1605,8 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 		if err := recordMemberSuccessTx(ctx, conn, r.GroupID, m.BotID, g.TurnStartedAt, nowMs); err != nil {
 			return err
 		}
-		ms, err := s.loadMembersLive(ctx, conn, r.GroupID, nowMs)
-		if err != nil {
-			return err
-		}
-		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content, nowMs); err != nil {
+		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content,
+			replyEnvelope{Intent: intent, ReplyToID: replyTo, AddressedTo: addressed}, nowMs); err != nil {
 			return err
 		}
 		if err := s.saveGroup(ctx, conn, g); err != nil {
