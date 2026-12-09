@@ -71,6 +71,8 @@ type backupSnapshot struct {
 	Skills         []backupSkillRow      `json:"skills"`
 	Summaries      []backupSummaryRow    `json:"summaries"`
 	UsageRecords   []backupUsageRow      `json:"usageRecords"`
+	Runs           []backupRunRow        `json:"runs"`
+	Turns          []backupTurnRow       `json:"turns"`
 	Tools          []backupToolRow       `json:"tools"`
 	MemberTools    []backupMemberToolRow `json:"memberTools"`
 	LLMConnections []backupConnectionRow `json:"llmConnections"`
@@ -96,6 +98,7 @@ type backupGroupRow struct {
 	SkipStreak       int64   `json:"skipStreak"`
 	DirectedStreak   int64   `json:"directedStreak,omitempty"`
 	LastHandoffAt    int64   `json:"lastHandoffAt,omitempty"`
+	BudgetMicros     int64   `json:"budgetMicros,omitempty"`
 	CreatedAt        int64   `json:"createdAt"`
 	UpdatedAt        int64   `json:"updatedAt"`
 }
@@ -153,6 +156,38 @@ type backupSummaryRow struct {
 	TurnSeq    int64  `json:"turnSeq"`
 	Content    string `json:"content"`
 	CreatedAt  int64  `json:"createdAt"`
+}
+
+type backupRunRow struct {
+	ID           int64  `json:"id"`
+	GroupID      int64  `json:"groupId"`
+	Status       string `json:"status"`
+	EndReason    string `json:"endReason,omitempty"`
+	EndNote      string `json:"endNote,omitempty"`
+	TokensTotal  int64  `json:"tokensTotal"`
+	CostMicros   int64  `json:"costMicros"`
+	BudgetMicros int64  `json:"budgetMicros"`
+	StartedAt    int64  `json:"startedAt"`
+	EndedAt      int64  `json:"endedAt"`
+}
+
+type backupTurnRow struct {
+	ID              int64   `json:"id"`
+	RunID           int64   `json:"runId"`
+	GroupID         int64   `json:"groupId"`
+	MemberID        string  `json:"memberId"`
+	Seq             int64   `json:"seq"`
+	Model           string  `json:"model,omitempty"`
+	PromptSnapshot  string  `json:"promptSnapshot,omitempty"`
+	Output          string  `json:"output,omitempty"`
+	TokensIn        int64   `json:"tokensIn"`
+	TokensOut       int64   `json:"tokensOut"`
+	LatencyMs       int64   `json:"latencyMs"`
+	CostMicros      int64   `json:"costMicros"`
+	Timeout         int     `json:"timeout"`
+	Retries         int64   `json:"retries"`
+	RepetitionScore float64 `json:"repetitionScore"`
+	CreatedAt       int64   `json:"createdAt"`
 }
 
 type backupUsageRow struct {
@@ -400,7 +435,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		       max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
 		       mock_delay_sec, turn_started_at, skip_streak,
 		       COALESCE(directed_streak, 0), COALESCE(last_handoff_at, 0),
-		       created_at, updated_at
+		       created_at, updated_at, COALESCE(budget_micros, 0)
 		FROM groups ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -411,7 +446,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		if err := gRows.Scan(&r.ID, &r.Name, &r.Description, &r.Topic, &r.SharedContext,
 			&r.Status, &r.TurnMode, &r.MaxTurns, &r.TurnSeq, &r.TurnEpoch,
 			&cur, &r.TurnQueueJSON, &r.MockDelaySec, &r.TurnStartedAt, &r.SkipStreak,
-			&r.DirectedStreak, &r.LastHandoffAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			&r.DirectedStreak, &r.LastHandoffAt, &r.CreatedAt, &r.UpdatedAt, &r.BudgetMicros); err != nil {
 			gRows.Close()
 			return nil, err
 		}
@@ -567,6 +602,58 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		return nil, err
 	}
 	if err := uRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 6b. Runs
+	runRows, err := q.QueryContext(ctx, `
+		SELECT id, group_id, status, COALESCE(end_reason, ''), COALESCE(end_note, ''),
+		       tokens_total, cost_micros, budget_micros, started_at, ended_at
+		FROM runs ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	for runRows.Next() {
+		var r backupRunRow
+		if err := runRows.Scan(&r.ID, &r.GroupID, &r.Status, &r.EndReason, &r.EndNote,
+			&r.TokensTotal, &r.CostMicros, &r.BudgetMicros, &r.StartedAt, &r.EndedAt); err != nil {
+			runRows.Close()
+			return nil, err
+		}
+		snap.Runs = append(snap.Runs, r)
+	}
+	if err := runRows.Close(); err != nil {
+		return nil, err
+	}
+	if err := runRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 6c. Turns
+	turnRows, err := q.QueryContext(ctx, `
+		SELECT id, run_id, group_id, member_id, seq, model, prompt_snapshot, output,
+		       tokens_in, tokens_out, latency_ms, cost_micros, timeout, retries,
+		       repetition_score, created_at
+		FROM turns ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	for turnRows.Next() {
+		var r backupTurnRow
+		var timeout int
+		if err := turnRows.Scan(&r.ID, &r.RunID, &r.GroupID, &r.MemberID, &r.Seq, &r.Model,
+			&r.PromptSnapshot, &r.Output, &r.TokensIn, &r.TokensOut, &r.LatencyMs, &r.CostMicros,
+			&timeout, &r.Retries, &r.RepetitionScore, &r.CreatedAt); err != nil {
+			turnRows.Close()
+			return nil, err
+		}
+		r.Timeout = timeout
+		snap.Turns = append(snap.Turns, r)
+	}
+	if err := turnRows.Close(); err != nil {
+		return nil, err
+	}
+	if err := turnRows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -772,6 +859,8 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 
 	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		clearStmts := []string{
+			"DELETE FROM turns",
+			"DELETE FROM runs",
 			"DELETE FROM tool_calls",
 			"DELETE FROM agent_runs",
 			"DELETE FROM member_tools",
@@ -851,12 +940,12 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 				  (id, name, description, topic, shared_context, status, turn_mode,
 				   max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
 				   mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
-				   created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				   created_at, updated_at, budget_micros)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				g.ID, g.Name, g.Description, g.Topic, g.SharedContext, g.Status, g.TurnMode,
 				g.MaxTurns, g.TurnSeq, g.TurnEpoch, g.CurrentTurnBotID, tq,
 				g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak, g.LastHandoffAt,
-				g.CreatedAt, g.UpdatedAt); err != nil {
+				g.CreatedAt, g.UpdatedAt, g.BudgetMicros); err != nil {
 				return err
 			}
 			noteChange(ctx, g.ID)
@@ -887,6 +976,32 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 				hash, tokenEnc, m.LastSeenAt, m.ConsecutiveFailures,
 				m.LastLatencyMs, m.AvgLatencyMs, m.ResponseCount, m.SkipCount,
 				m.LastActivityAt, ls, m.CooldownUntil, m.CooldownReason); err != nil {
+				return err
+			}
+		}
+
+		for _, r := range snap.Runs {
+			if _, err := conn.ExecContext(ctx, `
+				INSERT INTO runs
+				  (id, group_id, status, end_reason, end_note, tokens_total, cost_micros,
+				   budget_micros, started_at, ended_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				r.ID, r.GroupID, r.Status, r.EndReason, r.EndNote, r.TokensTotal, r.CostMicros,
+				r.BudgetMicros, r.StartedAt, r.EndedAt); err != nil {
+				return err
+			}
+		}
+
+		for _, t := range snap.Turns {
+			if _, err := conn.ExecContext(ctx, `
+				INSERT INTO turns
+				  (id, run_id, group_id, member_id, seq, model, prompt_snapshot, output,
+				   tokens_in, tokens_out, latency_ms, cost_micros, timeout, retries,
+				   repetition_score, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				t.ID, t.RunID, t.GroupID, t.MemberID, t.Seq, t.Model, t.PromptSnapshot, t.Output,
+				t.TokensIn, t.TokensOut, t.LatencyMs, t.CostMicros, t.Timeout, t.Retries,
+				t.RepetitionScore, t.CreatedAt); err != nil {
 				return err
 			}
 		}

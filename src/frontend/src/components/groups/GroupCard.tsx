@@ -226,6 +226,13 @@ function GroupCard({
           <dt className="sr-only">نمط الأدوار</dt>
           <dd>{turnModeLabelAr(group.turnMode)}</dd>
         </div>
+        {group.endReason ? (
+          <div className="flex items-center gap-1.5">
+            <CheckCircle2 aria-hidden="true" className="size-3.5" />
+            <dt className="sr-only">سبب الإنهاء</dt>
+            <dd>{endReasonLabelAr(group.endReason)}</dd>
+          </div>
+        ) : null}
       </dl>
 
       <div className="mt-auto flex items-center justify-between gap-3 border-t border-border-subtle pt-3">
@@ -258,6 +265,29 @@ function GroupCard({
       </div>
     </li>
   );
+}
+
+function endReasonLabelAr(reason: string): string {
+  switch (reason) {
+    case "max_rounds":
+      return "بلوغ الحد الأقصى للأدوار";
+    case "consensus":
+      return "توافق (اعتماد)";
+    case "judge_confidence":
+      return "ثقة المعتمِد";
+    case "moderator_decision":
+      return "قرار المشرف";
+    case "all_timeouts":
+      return "انتهاء المهلات";
+    case "human_stopped":
+      return "إيقاف يدوي";
+    case "no_progress":
+      return "لا تقدم";
+    case "budget_exceeded":
+      return "تجاوز سقف الكلفة";
+    default:
+      return reason;
+  }
 }
 
 function turnProgressText(turn: number, total: number): string {

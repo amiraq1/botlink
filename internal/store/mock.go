@@ -364,6 +364,8 @@ func (s *Store) processExpiredTurnTx(ctx context.Context, conn sqlExecutor, grou
 			}
 			names.WriteString(m.Name)
 		}
+		g.endReason = EndReasonAllTimeouts
+		g.endNote = "every parallel member stayed silent past the timeout"
 		event := "إيقاف تلقائي: لم يرد أي عضو بعد انتهاء المهلة في الجولة المتوازية. الأعضاء: " + names.String()
 		if _, err := insertMessage(ctx, conn, &Message{
 			GroupID: groupID, TurnSeq: nil, SenderBotID: "system",
@@ -425,6 +427,8 @@ func (s *Store) processExpiredTurnTx(ctx context.Context, conn sqlExecutor, grou
 			}
 			names.WriteString(m.Name)
 		}
+		g.endReason = EndReasonAllTimeouts
+		g.endNote = "every member stayed silent past the timeout"
 		event := "إيقاف تلقائي: لم يرد أي عضو بعد انتهاء مهلات متتالية. الأعضاء: " + names.String()
 		if _, err := insertMessage(ctx, conn, &Message{
 			GroupID: groupID, TurnSeq: nil, SenderBotID: "system",

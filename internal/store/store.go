@@ -161,8 +161,16 @@ type Group struct {
 	// auto_round_robin; reaching directedStreakLimit falls back to rotation.
 	DirectedStreak int64 `json:"directedStreak"`
 	LastHandoffAt  int64 `json:"lastHandoffAt"`
-	CreatedAt      int64 `json:"createdAt"`
-	UpdatedAt      int64 `json:"updatedAt"`
+	// BudgetMicros is the optional cost ceiling of one run. Zero means the
+	// group is not limited, so existing groups keep working unchanged.
+	BudgetMicros int64 `json:"budgetMicros,omitempty"`
+	CreatedAt    int64 `json:"createdAt"`
+	UpdatedAt    int64 `json:"updatedAt"`
+
+	// endReason / endNote are transaction-local hints for the run ledger.
+	// They are never persisted on the group row and never leave the process.
+	endReason string
+	endNote   string
 }
 
 type Member struct {
@@ -365,8 +373,12 @@ type GroupSummary struct {
 	MemberCount  int64  `json:"memberCount"`
 	OnlineCount  int64  `json:"onlineCount"`
 	MessageCount int64  `json:"messageCount"`
-	CreatedAt    int64  `json:"createdAt"`
-	UpdatedAt    int64  `json:"updatedAt"`
+	// LastEndReason is the explicit end reason of the newest run, if any.
+	LastEndReason string `json:"endReason,omitempty"`
+	// BudgetMicros is the optional per-run cost ceiling (0 = unlimited).
+	BudgetMicros int64 `json:"budgetMicros,omitempty"`
+	CreatedAt    int64 `json:"createdAt"`
+	UpdatedAt    int64 `json:"updatedAt"`
 }
 
 type GroupSkill struct {
@@ -437,12 +449,15 @@ type MemberInput struct {
 }
 
 type CreateGroupInput struct {
-	Name         string        `json:"name"`
-	Description  string        `json:"description"`
-	Topic        string        `json:"topic"`
-	TurnMode     string        `json:"turnMode"`
-	MaxTurns     int64         `json:"maxTurns"`
-	MockDelaySec *int64        `json:"mockDelaySec"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Topic        string `json:"topic"`
+	TurnMode     string `json:"turnMode"`
+	MaxTurns     int64  `json:"maxTurns"`
+	MockDelaySec *int64 `json:"mockDelaySec"`
+	// BudgetMicros is the optional per-run cost ceiling in micro-USD
+	// (1,000,000 micros = 1 USD). Zero (or nil) means no ceiling.
+	BudgetMicros *int64        `json:"budgetMicros,omitempty"`
 	Members      []MemberInput `json:"members"`
 }
 
@@ -494,6 +509,14 @@ type Store struct {
 	turnTimeoutMs      int64
 	cooldownThreshold  int64
 	cooldownDurationMs int64
+
+	// Turn ledger writer. The channel is bounded and writes are non-blocking,
+	// so no reply or SSE stream ever waits on turn recording.
+	turnsCh      chan Turn
+	turnsFlushCh chan chan struct{}
+	turnsWG      sync.WaitGroup
+	turnMu       sync.Mutex
+	turnHist     map[int64][]string
 }
 
 // SetEncryptionKey sets the AES-256-GCM encryption key used for securing agent tokens at rest.
@@ -522,7 +545,7 @@ func (s *Store) writeExec() sqlExecutor {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 16
+const CurrentSchemaVersion = 17
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -643,6 +666,7 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 			cooldownDurationMs: DefaultCooldownDurationSec * 1000,
 		}
 		s.SetEncryptionKey(encryptionKey[0])
+		s.startTurnWriter()
 		s.presenceWG.Add(1)
 		go s.presenceLoop()
 		return s, nil
@@ -720,6 +744,7 @@ func Open(path string, encryptionKey ...[]byte) (*Store, error) {
 	s.ro = ro
 	s.r = ro
 
+	s.startTurnWriter()
 	s.presenceWG.Add(1)
 	go s.presenceLoop()
 	return s, nil
@@ -740,6 +765,7 @@ func sqliteFileURI(path string) string {
 
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
+		s.stopTurnWriter()
 		close(s.presenceStop)
 		s.presenceWG.Wait()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1575,6 +1601,55 @@ CREATE INDEX IF NOT EXISTS idx_group_notes_group ON group_notes(group_id, id DES
 				return err
 			},
 		},
+		{
+			version: 17,
+			name:    "017_runs_turns_and_budget",
+			apply: func(ctx context.Context, conn sqlExecutor) error {
+				// runs/turns are an additive ledger: groups and bot_members keep
+				// their shape, so every existing query and test still works.
+				if _, err := ensureConnColumn(ctx, conn, "groups", "budget_micros",
+					"INTEGER NOT NULL DEFAULT 0"); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'active',
+  end_reason TEXT NOT NULL DEFAULT '',
+  end_note TEXT NOT NULL DEFAULT '',
+  tokens_total INTEGER NOT NULL DEFAULT 0,
+  cost_micros INTEGER NOT NULL DEFAULT 0,
+  budget_micros INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL DEFAULT 0,
+  ended_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_runs_group_started ON runs(group_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_group_status ON runs(group_id, status);
+
+CREATE TABLE IF NOT EXISTS turns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL DEFAULT 0,
+  member_id TEXT NOT NULL DEFAULT '',
+  seq INTEGER NOT NULL DEFAULT 0,
+  model TEXT NOT NULL DEFAULT '',
+  prompt_snapshot TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '',
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  cost_micros INTEGER NOT NULL DEFAULT 0,
+  timeout INTEGER NOT NULL DEFAULT 0,
+  retries INTEGER NOT NULL DEFAULT 0,
+  repetition_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_run_seq ON turns(run_id, seq);
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -1654,6 +1729,9 @@ CREATE INDEX IF NOT EXISTS idx_group_notes_group ON group_notes(group_id, id DES
 		return err
 	}
 	if err := s.ensureColumn(ctx, "bot_members", "latency_samples", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "groups", "budget_micros", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 
@@ -2160,7 +2238,7 @@ func scanGroup(row *sql.Row) (*Group, error) {
 	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.SharedContext, &g.Status, &g.TurnMode,
 		&g.MaxTurns, &g.TurnSeq, &g.TurnEpoch, &current, &queue, &g.MockDelaySec,
 		&g.TurnStartedAt, &g.SkipStreak, &g.DirectedStreak, &g.LastHandoffAt,
-		&g.CreatedAt, &g.UpdatedAt)
+		&g.CreatedAt, &g.UpdatedAt, &g.BudgetMicros)
 	if err != nil {
 		return nil, err
 	}
@@ -2179,7 +2257,7 @@ func scanGroup(row *sql.Row) (*Group, error) {
 
 const groupCols = `id, name, description, topic, shared_context, status, turn_mode, max_turns, turn_seq, turn_epoch,
 	current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
-	created_at, updated_at`
+	created_at, updated_at, budget_micros`
 
 func loadGroupSkills(ctx context.Context, q querier, groupID int64) ([]GroupSkill, error) {
 	rows, err := q.QueryContext(ctx,
@@ -2648,10 +2726,18 @@ func (s *Store) saveGroup(ctx context.Context, q querier, g *Group) error {
 	if _, err := ex.ExecContext(ctx,
 		`UPDATE groups SET name=?, description=?, topic=?, status=?, turn_mode=?, max_turns=?,
 		 turn_seq=?, turn_epoch=?, current_turn_bot_id=?, turn_queue=?, mock_delay_sec=?, turn_started_at=?,
-		 skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=? WHERE id=?`,
+		 		skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=?, budget_micros=? WHERE id=?`,
 		g.Name, g.Description, g.Topic, g.Status, g.TurnMode, g.MaxTurns, g.TurnSeq, g.TurnEpoch,
 		current, string(queue), g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak,
-		g.LastHandoffAt, g.UpdatedAt, g.ID); err != nil {
+		g.LastHandoffAt, g.UpdatedAt, g.BudgetMicros, g.ID); err != nil {
+		return err
+	}
+	// Keep the run ledger atomic with the group row it describes.
+	rq, ok := q.(runQuerier)
+	if !ok {
+		return errors.New("store: querier does not support the run ledger")
+	}
+	if err := s.syncRunTx(ctx, rq, g); err != nil {
 		return err
 	}
 	noteChange(ctx, g.ID)

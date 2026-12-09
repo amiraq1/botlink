@@ -426,6 +426,7 @@ func advanceParallelRound(g *Group, ms []Member, newSeq, nowMs int64) {
 		g.TurnQueue = []string{}
 		g.TurnStartedAt = nowMs
 		g.UpdatedAt = nowMs
+		g.endReason = EndReasonMaxRounds
 		return
 	}
 	participants := parallelParticipants(ms)
@@ -575,6 +576,7 @@ func advanceAfterReplyWithContent(g *Group, ms []Member, content, directedTo str
 		g.TurnQueue = []string{}
 		g.TurnStartedAt = nowMs
 		g.UpdatedAt = nowMs
+		g.endReason = EndReasonMaxRounds
 		return
 	}
 	switch g.TurnMode {
@@ -618,6 +620,8 @@ func advanceAfterReplyWithContent(g *Group, ms []Member, content, directedTo str
 			g.TurnQueue = []string{}
 			g.TurnStartedAt = nowMs
 			g.UpdatedAt = nowMs
+			g.endReason = EndReasonConsensus
+			g.endNote = "the approver accepted the work"
 			return
 		}
 		g.Status = "running"
@@ -740,12 +744,19 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 			epoch = 1
 		}
 		var id int64
+		budget := int64(0)
+		if in.BudgetMicros != nil {
+			budget = *in.BudgetMicros
+		}
+		if budget < 0 {
+			return wrapErr(ErrValidation, "budgetMicros cannot be negative")
+		}
 		err = conn.QueryRowContext(ctx,
 			`INSERT INTO groups (name, description, topic, status, turn_mode, max_turns, turn_seq, turn_epoch,
-			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at, budget_micros)
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 			name, desc, capText(trimText(Sanitize(in.Topic)), 500), status, in.TurnMode, maxTurns,
-			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs).Scan(&id)
+			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs, budget).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -771,7 +782,10 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		        g.turn_seq, g.max_turns, g.created_at, g.updated_at,
 		        COUNT(m.bot_id) AS member_count,
 		        COALESCE(SUM(CASE WHEN m.is_mock = 1 OR ? - m.last_seen_at <= ? THEN 1 ELSE 0 END), 0) AS online_count,
-		        (SELECT COUNT(*) FROM messages msg WHERE msg.group_id = g.id) AS message_count
+		        (SELECT COUNT(*) FROM messages AS msg WHERE msg.group_id = g.id) AS message_count,
+		        COALESCE((SELECT r.end_reason FROM runs AS r WHERE r.group_id = g.id
+		          ORDER BY r.id DESC LIMIT 1), '') AS last_end_reason,
+		        g.budget_micros
 		 FROM groups g
 		 LEFT JOIN bot_members m ON m.group_id = g.id
 		 GROUP BY g.id
@@ -785,7 +799,7 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		var g GroupSummary
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.Status, &g.TurnMode,
 			&g.TurnSeq, &g.MaxTurns, &g.CreatedAt, &g.UpdatedAt,
-			&g.MemberCount, &g.OnlineCount, &g.MessageCount); err != nil {
+			&g.MemberCount, &g.OnlineCount, &g.MessageCount, &g.LastEndReason, &g.BudgetMicros); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -1070,6 +1084,9 @@ func (s *Store) PauseGroup(ctx context.Context, groupID int64, nowMs int64) erro
 			}
 			g.Status = "paused"
 			g.UpdatedAt = nowMs
+			// An operator pause (Kill Switch) ends the current run.
+			g.endReason = EndReasonHumanStopped
+			g.endNote = "paused by the operator"
 			return s.saveGroup(ctx, conn, g)
 		case "paused":
 			return nil
@@ -1181,6 +1198,7 @@ func (s *Store) StopGroup(ctx context.Context, groupID int64, nowMs int64) error
 		g.CurrentTurnBotID = nil
 		g.TurnQueue = []string{}
 		g.UpdatedAt = nowMs
+		g.endReason = EndReasonHumanStopped
 		return s.saveGroup(ctx, conn, g)
 	})
 }
@@ -1204,6 +1222,8 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID int64) error {
 		// Delete child tables explicitly in dependency order: SQLite schemas for
 		// bot_members and messages do not declare ON DELETE CASCADE.
 		for _, q := range []string{
+			"DELETE FROM turns WHERE group_id = ?",
+			"DELETE FROM runs WHERE group_id = ?",
 			"DELETE FROM room_usage_records WHERE group_id = ?",
 			"DELETE FROM tool_calls WHERE group_id = ?",
 			"DELETE FROM agent_runs WHERE group_id = ?",
@@ -2238,6 +2258,7 @@ func (s *Store) SubmitBotReplyWithEnvelope(ctx context.Context, token string, in
 		return false, nil, nil, err
 	}
 	accepted := false
+	var pendingTurn *Turn
 	err = s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
 		m, err := loadMemberByToken(ctx, conn, token, s.key())
 		if err != nil || m == nil {
@@ -2309,10 +2330,22 @@ func (s *Store) SubmitBotReplyWithEnvelope(ctx context.Context, token string, in
 		if err != nil {
 			return err
 		}
-		if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content,
-			replyEnvelope{Intent: intent, ReplyToID: replyTo, AddressedTo: addressed}, nowMs); err != nil {
+		turn, runCost, err := s.applyRunUsageTx(ctx, conn, g, m.BotID, "", "", content,
+			nowMs-g.TurnStartedAt, 0, false, tokens, cost, nowMs)
+		if err != nil {
 			return err
 		}
+		stopped, err := s.applyBudgetStopTx(ctx, conn, g, runCost, nowMs)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content,
+				replyEnvelope{Intent: intent, ReplyToID: replyTo, AddressedTo: addressed}, nowMs); err != nil {
+				return err
+			}
+		}
+		pendingTurn = turn
 		if err := s.saveGroup(ctx, conn, g); err != nil {
 			return err
 		}
@@ -2322,5 +2355,33 @@ func (s *Store) SubmitBotReplyWithEnvelope(ctx context.Context, token string, in
 	if err != nil || !accepted {
 		return false, nil, nil, err
 	}
+	// Outside the transaction: recording a turn never blocks a reply.
+	if pendingTurn != nil {
+		s.enqueueTurn(*pendingTurn)
+		s.rememberTurn(pendingTurn.RunID, pendingTurn.Output)
+	}
 	return true, tokens, cost, nil
+}
+
+// applyBudgetStopTx ends the run as soon as its cumulative cost reaches the
+// group ceiling. A group without a ceiling (0) is never stopped here, and no
+// member is ever blocked because of an unpriced reply.
+func (s *Store) applyBudgetStopTx(ctx context.Context, conn runQuerier, g *Group, runCostMicros, nowMs int64) (bool, error) {
+	if g == nil || g.BudgetMicros <= 0 || runCostMicros < g.BudgetMicros {
+		return false, nil
+	}
+	g.Status = "stopped"
+	g.CurrentTurnBotID = nil
+	g.TurnQueue = []string{}
+	g.UpdatedAt = nowMs
+	g.endReason = EndReasonBudgetExceeded
+	g.endNote = "the run reached the group cost ceiling"
+	if _, err := insertMessage(ctx, conn, &Message{
+		GroupID: g.ID, TurnSeq: nil, SenderBotID: "system",
+		SenderName: "النظام", SenderColor: "#6B7280", Role: "bot",
+		Content: "إيقاف تلقائي: بلغت كلفة التشغيل سقف الميزانية المحدد للمجموعة.", CreatedAt: nowMs,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }

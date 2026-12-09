@@ -548,6 +548,51 @@ CREATE INDEX IF NOT EXISTS idx_group_notes_group ON group_notes(group_id, id DES
 `)
 			},
 		},
+		{
+			version: 17,
+			name:    "017_runs_turns_and_budget",
+			apply: func(ctx context.Context, tx *sql.Tx) error {
+				if err := pgEnsureColumn(ctx, tx, "groups", "budget_micros", "BIGINT NOT NULL DEFAULT 0"); err != nil {
+					return err
+				}
+				return execAll(ctx, tx, `
+CREATE TABLE IF NOT EXISTS runs (
+  id BIGSERIAL PRIMARY KEY,
+  group_id BIGINT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'active',
+  end_reason TEXT NOT NULL DEFAULT '',
+  end_note TEXT NOT NULL DEFAULT '',
+  tokens_total BIGINT NOT NULL DEFAULT 0,
+  cost_micros BIGINT NOT NULL DEFAULT 0,
+  budget_micros BIGINT NOT NULL DEFAULT 0,
+  started_at BIGINT NOT NULL DEFAULT 0,
+  ended_at BIGINT NOT NULL DEFAULT 0
+);`, `
+CREATE INDEX IF NOT EXISTS idx_runs_group_started ON runs(group_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_group_status ON runs(group_id, status);
+`, `
+CREATE TABLE IF NOT EXISTS turns (
+  id BIGSERIAL PRIMARY KEY,
+  run_id BIGINT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  group_id BIGINT NOT NULL DEFAULT 0,
+  member_id TEXT NOT NULL DEFAULT '',
+  seq BIGINT NOT NULL DEFAULT 0,
+  model TEXT NOT NULL DEFAULT '',
+  prompt_snapshot TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '',
+  tokens_in BIGINT NOT NULL DEFAULT 0,
+  tokens_out BIGINT NOT NULL DEFAULT 0,
+  latency_ms BIGINT NOT NULL DEFAULT 0,
+  cost_micros BIGINT NOT NULL DEFAULT 0,
+  timeout INTEGER NOT NULL DEFAULT 0,
+  retries BIGINT NOT NULL DEFAULT 0,
+  repetition_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL DEFAULT 0
+);`, `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_run_seq ON turns(run_id, seq);
+`)
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -604,6 +649,8 @@ func resetPostgresSequencesTx(ctx context.Context, conn sqlExecutor) error {
 		"group_summaries",
 		"room_usage_records",
 		"group_notes",
+		"runs",
+		"turns",
 	}
 	for _, tbl := range tables {
 		if _, err := conn.ExecContext(ctx,

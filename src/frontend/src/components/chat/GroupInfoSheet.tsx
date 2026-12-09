@@ -5,6 +5,7 @@ import {
   ExportSection,
   MaxTurnsSection,
   RoundSummariesSection,
+  RunSummarySection,
   Section,
   SharedContextSection,
   SkillsSection,
@@ -57,6 +58,7 @@ export default function GroupInfoSheet({
           <ControlsSection controls={controls} />
           <MaxTurnsSection group={group} />
           <BotHealthDashboardSection detail={detail} enabled={open} />
+          <RunSummarySection group={group} />
           <SharedContextSection group={group} />
           <SkillsSection detail={detail} />
           <RoundSummariesSection detail={detail} />

@@ -19,6 +19,10 @@ import {
   TurnMode,
   type UsageSummary,
   fetchGroupEventsJsonl,
+  listGroupRuns,
+  listRunTurns,
+  type RunRow,
+  type TurnRow,
 } from "@/lib/api";
 import {
   buildMarkdownFilename,
@@ -35,6 +39,7 @@ import {
   numberToBigint,
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -920,6 +925,100 @@ export function BotHealthDashboardSection({
           })}
         </ul>
       )}
+    </Section>
+  );
+}
+
+const END_REASON_LABEL: Record<string, string> = {
+  max_rounds: "بلوغ الحد الأقصى للأدوار",
+  consensus: "توافق (اعتماد)",
+  judge_confidence: "ثقة المعتمِد",
+  moderator_decision: "قرار المشرف",
+  all_timeouts: "انتهاء المهلات",
+  human_stopped: "إيقاف يدوي",
+  no_progress: "لا تقدم",
+  budget_exceeded: "تجاوز سقف الكلفة",
+};
+
+export function RunSummarySection({ group }: { group: Group }) {
+  const { data: runs } = useQuery<RunRow[]>({
+    queryKey: ["runs", group.id],
+    queryFn: () => listGroupRuns(group.id, 50),
+    staleTime: 10_000,
+  });
+
+  const [turnsByRun, setTurnsByRun] = useState<Record<number, TurnRow[]>>({});
+  useEffect(() => {
+    if (!runs) return;
+    let cancelled = false;
+    void (async () => {
+      const entries = await Promise.all(
+        runs.map(async (r) => [r.id, await listRunTurns(r.id, 500)] as const),
+      );
+      if (cancelled) return;
+      const next: Record<number, TurnRow[]> = {};
+      for (const [id, turns] of entries) next[id] = turns;
+      setTurnsByRun(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [runs]);
+
+  const endedRuns = (runs ?? []).filter((r) => r.status === "ended");
+  const totalCost = (runs ?? []).reduce((s, r) => s + (r.costMicros ?? 0), 0);
+  const avgCost = endedRuns.length > 0 ? totalCost / endedRuns.length : 0;
+  const allTurns = Object.values(turnsByRun).flat();
+  const timeoutCount = allTurns.filter((t) => t.timeout).length;
+  const timeoutRate =
+    allTurns.length > 0 ? timeoutCount / allTurns.length : 0;
+  const costs = (runs ?? []).map((r) => r.costMicros ?? 0).sort((a, b) => a - b);
+  const p95 =
+    costs.length > 0
+      ? costs[Math.min(costs.length - 1, Math.ceil(0.95 * costs.length) - 1)]
+      : 0;
+
+  return (
+    <Section title="ملخص التشغيل">
+      <dl
+        data-ocid="groupinfo.run_summary"
+        className="grid grid-cols-2 gap-2 text-sm"
+      >
+        <div className="rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">التشغيلات</dt>
+          <dd className="font-mono text-base font-bold tabular">
+            {formatNumberAr((runs ?? []).length)}
+          </dd>
+        </div>
+        <div className="rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">متوسط الكلفة</dt>
+          <dd className="font-mono text-base font-bold tabular">
+            {formatCostMicrosAr(avgCost)}
+          </dd>
+        </div>
+        <div className="rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">p95 للكلفة</dt>
+          <dd className="font-mono text-base font-bold tabular">
+            {formatCostMicrosAr(p95)}
+          </dd>
+        </div>
+        <div className="rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">معدل المهلات</dt>
+          <dd className="font-mono text-base font-bold tabular">
+            {Math.round(timeoutRate * 100)}%
+          </dd>
+        </div>
+      </dl>
+      {endedRuns.length > 0 ? (
+        <ul className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
+          {endedRuns.map((r) => (
+            <li key={r.id} className="flex items-center justify-between">
+              <span>#{formatNumberAr(r.id)}</span>
+              <span>{END_REASON_LABEL[r.endReason ?? ""] ?? r.endReason}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </Section>
   );
 }
