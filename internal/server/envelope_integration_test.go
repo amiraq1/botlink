@@ -58,6 +58,46 @@ func TestRoomNoteEndpoint(t *testing.T) {
 	}
 }
 
+// TestPlainRoomKeepsAgentRoomTextContract guards the /a/:token plain-text
+// contract: when a room has no shared notes and no envelope fields, RoomState
+// must not gain any badge or section that the innerText baseline does not show.
+func TestPlainRoomKeepsAgentRoomTextContract(t *testing.T) {
+	srv, st := newTestServer(t, "secret123")
+	gid := createPerfGroup(t, st, []store.MemberInput{{Name: "Alpha"}, {Name: "Beta"}})
+	token := tokenFor(t, st, gid, "bot_1")
+
+	rec := doReq(t, srv, "POST", "/api/room/"+token+"/reply", map[string]any{
+		"expectedTurnSeq": 1,
+		"content":         "تحديث بسيط بلا ظرف",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST reply = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	roomRec := doReq(t, srv, "GET", "/api/room/"+token, nil)
+	if roomRec.Code != http.StatusOK {
+		t.Fatalf("GET room = %d", roomRec.Code)
+	}
+	var room store.RoomState
+	if err := json.Unmarshal(roomRec.Body.Bytes(), &room); err != nil {
+		t.Fatalf("decode room: %v", err)
+	}
+	if len(room.SharedNotes) != 0 {
+		t.Fatalf("sharedNotes = %+v; want empty for a plain room", room.SharedNotes)
+	}
+	if len(room.Messages) == 0 {
+		t.Fatalf("messages empty; want the stored reply")
+	}
+	for _, m := range room.Messages {
+		if m.ToYou {
+			t.Fatalf("message %d flagged toYou with no directed turn", m.ID)
+		}
+		if m.Intent != "" || m.ReplyToID != 0 || len(m.AddressedTo) != 0 {
+			t.Fatalf("message %d gained envelope fields with no envelope send: %+v", m.ID, m)
+		}
+	}
+}
+
 // TestReplyEnvelopeContract proves intent/replyToId are accepted, addressedTo
 // can never be supplied by the client, and the stored message carries the
 // server-derived envelope.
