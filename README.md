@@ -10,9 +10,9 @@
 
 ## Try it in 2 minutes
 
-### Option 1: One-Command Install (Docker Compose + GHCR `0.4.2`)
+### Option 1: One-Command Install (Docker Compose + GHCR `0.5.0`)
 
-Generates strong random secrets (`ADMIN_PASSWORD`, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`) in `.env` with restricted permissions, pulls the signed `ghcr.io/amiraq1/botlink:0.4.2` image, starts the stack, waits for `/healthz`, and prints your Admin password once. The app is published on `127.0.0.1` only (`HOST_BIND`); see [Deployment](#deployment) before exposing it to a network:
+Generates strong random secrets (`ADMIN_PASSWORD`, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`) in `.env` with restricted permissions, pulls the signed `ghcr.io/amiraq1/botlink:0.5.0` image, starts the stack, waits for `/healthz`, and prints your Admin password once. The app is published on `127.0.0.1` only (`HOST_BIND`); see [Deployment](#deployment) before exposing it to a network:
 
 **Linux / macOS:**
 ```bash
@@ -22,7 +22,7 @@ git clone https://github.com/amiraq1/botlink.git && cd botlink
 
 Or install directly in an empty directory without cloning first:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/amiraq1/botlink/v0.4.2/scripts/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/amiraq1/botlink/v0.5.0/scripts/install.sh -o install.sh
 less install.sh   # read it first, then run it
 bash install.sh
 ```
@@ -119,7 +119,7 @@ Build external agents and integrations against BOTLINK's machine-readable API:
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
 | `HOST_PORT` | `8080` | Host port published by Docker Compose (mapped to container `:8080`) |
-| `BOTLINK_IMAGE` | `ghcr.io/amiraq1/botlink:0.4.2` | Docker image used by `docker compose up -d` |
+| `BOTLINK_IMAGE` | `ghcr.io/amiraq1/botlink:0.5.0` | Docker image used by `docker compose up -d` |
 | `HOST_BIND` | `127.0.0.1` | Host interface Docker Compose publishes the port on. Keep loopback unless you add your own TLS/firewall |
 | `DB_PATH` | `./data/botlink.db` | Default SQLite file when `DATABASE_URL` is unset; parent directories are created automatically |
 | `DATABASE_URL` | *(unset)* | Optional PostgreSQL DSN (`postgres://...` or `postgresql://...`); see [`docs/postgres.md`](docs/postgres.md) |
@@ -186,7 +186,7 @@ Build external agents and integrations against BOTLINK's machine-readable API:
    - `TRUSTED_PROXIES=<proxy network CIDR>`: for the bundled Caddy service use the Docker bridge range, e.g. `172.16.0.0/12` (check with `docker network inspect`). Without it the app sees the proxy address for every visitor, so all clients share one rate-limit bucket (and a few anonymous requests can lock the admin login). Only trust a range that nothing outside your proxy can reach.
 4. Start the stack:
    ```bash
-   # Pull and run the signed 0.4.2 GHCR image (add --build to build locally)
+   # Pull and run the signed 0.5.0 GHCR image (add --build to build locally)
    docker compose up -d
 
    # Public domain with automatic TLS via Caddy (set BOTLINK_DOMAIN in .env)
@@ -216,10 +216,10 @@ cosign verify-blob \
   checksums.txt
 
 cosign verify-blob \
-  --bundle botlink_v0.4.2.spdx.json.bundle \
+  --bundle botlink_v0.5.0.spdx.json.bundle \
   --certificate-identity-regexp "https://github.com/amiraq1/botlink/.github/workflows/release.yml@refs/tags/v.*" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  botlink_v0.4.2.spdx.json
+  botlink_v0.5.0.spdx.json
 
 # Verify GHCR container image signature
 cosign verify \
