@@ -4,8 +4,8 @@ set -euo pipefail
 FORCE=0
 BUILD=0
 PORT="${PORT:-8080}"
-IMAGE="${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:0.4.2}"
-REPO_RAW_BASE="https://raw.githubusercontent.com/amiraq1/botlink/v0.4.2"
+IMAGE="${BOTLINK_IMAGE:-ghcr.io/amiraq1/botlink:0.5.0}"
+REPO_RAW_BASE="https://raw.githubusercontent.com/amiraq1/botlink/v0.5.0"
 
 usage() {
   cat <<'EOF'
@@ -18,7 +18,7 @@ Options:
   --build           Build the Docker image locally from Dockerfile instead of pulling GHCR
   --force           Overwrite an existing .env file with freshly generated secrets
   --port <port>     Host port to bind (default: 8080)
-  --image <image>   Docker image to use (default: ghcr.io/amiraq1/botlink:0.4.2)
+  --image <image>   Docker image to use (default: ghcr.io/amiraq1/botlink:0.5.0)
   -h, --help        Show this help message
 EOF
 }
@@ -93,7 +93,7 @@ if [[ ! -f "docker-compose.yml" ]]; then
     echo "Error: docker-compose.yml not found. Clone the repository before running with --build." >&2
     exit 1
   fi
-  echo "Fetching docker-compose.yml from v0.4.2..."
+  echo "Fetching docker-compose.yml from v0.5.0..."
   fetch_file "${REPO_RAW_BASE}/docker-compose.yml" "docker-compose.yml"
   # Older tags publish the port on every interface. Keep the admin UI on loopback by default.
   if ! grep -q "HOST_BIND" docker-compose.yml; then

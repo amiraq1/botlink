@@ -3,7 +3,7 @@ param(
     [switch]$Build,
     [switch]$Force,
     [int]$Port = 8080,
-    [string]$Image = $(if ($env:BOTLINK_IMAGE) { $env:BOTLINK_IMAGE } else { "ghcr.io/amiraq1/botlink:0.4.2" }),
+    [string]$Image = $(if ($env:BOTLINK_IMAGE) { $env:BOTLINK_IMAGE } else { "ghcr.io/amiraq1/botlink:0.5.0" }),
     [switch]$Help
 )
 
@@ -20,7 +20,7 @@ Options:
   -Build           Build the Docker image locally from Dockerfile instead of pulling GHCR
   -Force           Overwrite an existing .env file with freshly generated secrets
   -Port <int>      Host port to bind (default: 8080)
-  -Image <string>  Docker image to use (default: ghcr.io/amiraq1/botlink:0.4.2)
+  -Image <string>  Docker image to use (default: ghcr.io/amiraq1/botlink:0.5.0)
   -Help            Show this help message
 "@
     exit 0
@@ -54,8 +54,8 @@ if (-not (Test-Path $composePath)) {
         Write-Error "docker-compose.yml not found. Clone the repository before running with -Build."
         exit 1
     }
-    Write-Host "Fetching docker-compose.yml from v0.4.2..."
-    Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/amiraq1/botlink/v0.4.2/docker-compose.yml" -OutFile $composePath
+    Write-Host "Fetching docker-compose.yml from v0.5.0..."
+    Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/amiraq1/botlink/v0.5.0/docker-compose.yml" -OutFile $composePath
     # Older tags publish the port on every interface. Keep the admin UI on loopback by default.
     $composeText = [System.IO.File]::ReadAllText($composePath)
     if ($composeText -notmatch "HOST_BIND") {
