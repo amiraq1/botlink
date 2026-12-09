@@ -73,6 +73,7 @@ type backupSnapshot struct {
 	UsageRecords   []backupUsageRow      `json:"usageRecords"`
 	Runs           []backupRunRow        `json:"runs"`
 	Turns          []backupTurnRow       `json:"turns"`
+	Personas       []backupPersonaRow    `json:"personas"`
 	Tools          []backupToolRow       `json:"tools"`
 	MemberTools    []backupMemberToolRow `json:"memberTools"`
 	LLMConnections []backupConnectionRow `json:"llmConnections"`
@@ -123,6 +124,8 @@ type backupMemberRow struct {
 	LatencySamples      string `json:"latencySamples"`
 	CooldownUntil       int64  `json:"cooldownUntil"`
 	CooldownReason      string `json:"cooldownReason"`
+	PersonaID           *int64 `json:"personaId,omitempty"`
+	MemberType          string `json:"memberType,omitempty"`
 }
 
 type backupMessageRow struct {
@@ -171,6 +174,19 @@ type backupRunRow struct {
 	VerdictJSON  string `json:"verdictJson,omitempty"`
 	StartedAt    int64  `json:"startedAt"`
 	EndedAt      int64  `json:"endedAt"`
+}
+
+type backupPersonaRow struct {
+	ID           int64  `json:"id"`
+	Slug         string `json:"slug"`
+	Name         string `json:"name"`
+	Stance       string `json:"stance"`
+	Style        string `json:"style"`
+	Constraints  string `json:"constraints"`
+	ExamplesJSON string `json:"examplesJson"`
+	IsBuiltin    int    `json:"isBuiltin"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
 }
 
 type backupTurnRow struct {
@@ -470,7 +486,8 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		SELECT group_id, bot_id, name, role_title, role_prompt, accent_color, is_mock,
 		       token_hash, token_enc, last_seen_at, consecutive_failures,
 		       last_latency_ms, avg_latency_ms, response_count, skip_count,
-		       last_activity_at, latency_samples, cooldown_until, cooldown_reason
+		       last_activity_at, latency_samples, cooldown_until, cooldown_reason,
+		       persona_id, COALESCE(member_type, 'bot')
 		FROM bot_members ORDER BY group_id ASC, bot_id ASC`)
 	if err != nil {
 		return nil, err
@@ -478,11 +495,13 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	for mRows.Next() {
 		var r backupMemberRow
 		var tokenEnc string
+		var pid sql.NullInt64
+		var mt string
 		if err := mRows.Scan(&r.GroupID, &r.BotID, &r.Name, &r.RoleTitle, &r.RolePrompt,
 			&r.AccentColor, &r.IsMock, &r.TokenHash, &tokenEnc, &r.LastSeenAt,
 			&r.ConsecutiveFailures, &r.LastLatencyMs, &r.AvgLatencyMs, &r.ResponseCount,
 			&r.SkipCount, &r.LastActivityAt, &r.LatencySamples,
-			&r.CooldownUntil, &r.CooldownReason); err != nil {
+			&r.CooldownUntil, &r.CooldownReason, &pid, &mt); err != nil {
 			mRows.Close()
 			return nil, err
 		}
@@ -494,6 +513,14 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 			}
 			r.AgentToken = plain
 		}
+		if pid.Valid {
+			v := pid.Int64
+			r.PersonaID = &v
+		}
+		if mt == "" {
+			mt = "bot"
+		}
+		r.MemberType = mt
 		snap.Members = append(snap.Members, r)
 	}
 	if err := mRows.Close(); err != nil {
@@ -635,6 +662,25 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		return nil, err
 	}
 	if err := runRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 6d. Personas
+	personaRows, err := q.QueryContext(ctx, `
+		SELECT id, slug, name, stance, style, constraints, examples_json, is_builtin, created_at, updated_at
+		FROM personas ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	for personaRows.Next() {
+		var r backupPersonaRow
+		if err := personaRows.Scan(&r.ID, &r.Slug, &r.Name, &r.Stance, &r.Style, &r.Constraints, &r.ExamplesJSON, &r.IsBuiltin, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			personaRows.Close()
+			return nil, err
+		}
+		snap.Personas = append(snap.Personas, r)
+	}
+	if err := personaRows.Close(); err != nil {
 		return nil, err
 	}
 
@@ -870,6 +916,7 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 		clearStmts := []string{
 			"DELETE FROM turns",
 			"DELETE FROM runs",
+			"DELETE FROM personas",
 			"DELETE FROM tool_calls",
 			"DELETE FROM agent_runs",
 			"DELETE FROM member_tools",
@@ -979,12 +1026,14 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 				  (group_id, bot_id, name, role_title, role_prompt, accent_color, is_mock,
 				   token_hash, token_enc, last_seen_at, consecutive_failures,
 				   last_latency_ms, avg_latency_ms, response_count, skip_count,
-				   last_activity_at, latency_samples, cooldown_until, cooldown_reason)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				   last_activity_at, latency_samples, cooldown_until, cooldown_reason,
+				   persona_id, member_type)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				m.GroupID, m.BotID, m.Name, m.RoleTitle, m.RolePrompt, m.AccentColor, m.IsMock,
 				hash, tokenEnc, m.LastSeenAt, m.ConsecutiveFailures,
 				m.LastLatencyMs, m.AvgLatencyMs, m.ResponseCount, m.SkipCount,
-				m.LastActivityAt, ls, m.CooldownUntil, m.CooldownReason); err != nil {
+				m.LastActivityAt, ls, m.CooldownUntil, m.CooldownReason,
+				m.PersonaID, memberTypeOrBot(m.MemberType)); err != nil {
 				return err
 			}
 		}
@@ -997,6 +1046,16 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				r.ID, r.GroupID, r.Status, r.EndReason, r.EndNote, r.TokensTotal, r.CostMicros,
 				r.BudgetMicros, r.PolicyID, r.VerdictJSON, r.StartedAt, r.EndedAt); err != nil {
+				return err
+			}
+		}
+
+		for _, p := range snap.Personas {
+			if _, err := conn.ExecContext(ctx, `
+				INSERT INTO personas
+				  (id, slug, name, stance, style, constraints, examples_json, is_builtin, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				p.ID, p.Slug, p.Name, p.Stance, p.Style, p.Constraints, p.ExamplesJSON, p.IsBuiltin, p.CreatedAt, p.UpdatedAt); err != nil {
 				return err
 			}
 		}

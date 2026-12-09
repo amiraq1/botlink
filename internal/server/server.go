@@ -306,6 +306,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/policy", s.requireAdmin(s.handleSetGroupPolicy))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/moderate-stop", s.requireAdmin(s.handleModerateStop))
 	s.mux.HandleFunc("GET /api/admin/policies", s.requireAdmin(s.handleListPolicies))
+	s.mux.HandleFunc("GET /api/admin/personas", s.requireAdmin(s.handleListPersonas))
+	s.mux.HandleFunc("POST /api/admin/personas", s.requireAdmin(s.handleCreatePersona))
+	s.mux.HandleFunc("GET /api/admin/personas/{id}", s.requireAdmin(s.handleGetPersona))
+	s.mux.HandleFunc("PATCH /api/admin/personas/{id}", s.requireAdmin(s.handleUpdatePersona))
+	s.mux.HandleFunc("DELETE /api/admin/personas/{id}", s.requireAdmin(s.handleDeletePersona))
 	s.mux.HandleFunc("POST /api/admin/policies", s.requireAdmin(s.handleCreatePolicy))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events.jsonl", s.requireAdmin(s.handleExportGroupEventsJSONL))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events", s.requireAdmin(s.handleGroupEvents))
@@ -1432,6 +1437,61 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleListPersonas(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.store.ListPersonas(r.Context())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+func (s *Server) handleCreatePersona(w http.ResponseWriter, r *http.Request) {
+	var in store.Persona
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	id, err := s.store.CreatePersona(r.Context(), in, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleGetPersona(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	p, err := s.store.GetPersona(r.Context(), id)
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleUpdatePersona(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var in store.Persona
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	in.ID = id
+	if err := s.store.UpdatePersona(r.Context(), in, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeletePersona(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err := s.store.DeletePersona(r.Context(), id); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {

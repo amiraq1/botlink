@@ -168,6 +168,8 @@ export interface MemberInput {
   rolePrompt?: string;
   isMock: boolean;
   accentColor: string;
+  personaId?: number;
+  memberType?: string;
 }
 
 export interface CreateGroupInput {
@@ -480,6 +482,23 @@ export async function setGroupPolicy(
   policyId: number,
 ): Promise<void> {
   await post(`/api/admin/groups/${id}/policy`, { policyId });
+}
+
+export interface PersonaApiRow {
+  id: number;
+  slug: string;
+  name: string;
+  stance: string;
+  style: string;
+  constraints: string;
+  examples: string[];
+  isBuiltin: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export async function listPersonasApi(): Promise<PersonaApiRow[]> {
+  return request<PersonaApiRow[]>("/api/admin/personas");
 }
 
 export async function setGroupBudget(
