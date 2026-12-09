@@ -11,6 +11,7 @@ import {
   SkillsSection,
   TurnModeSection,
   TurnRoutingSection,
+  VerdictSection,
 } from "@/components/chat/InfoSections";
 import MembersList from "@/components/chat/MembersList";
 import ToolAuditLog from "@/components/chat/ToolAuditLog";
@@ -59,6 +60,7 @@ export default function GroupInfoSheet({
           <MaxTurnsSection group={group} />
           <BotHealthDashboardSection detail={detail} enabled={open} />
           <RunSummarySection group={group} />
+          <VerdictSection group={group} />
           <SharedContextSection group={group} />
           <SkillsSection detail={detail} />
           <RoundSummariesSection detail={detail} />

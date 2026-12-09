@@ -79,6 +79,7 @@ export default function CreateGroupCard() {
   const [turnMode, setTurnMode] = useState<TurnMode>(TurnMode.auto_round_robin);
   const [maxTurns, setMaxTurns] = useState(String(DEFAULT_MAX_TURNS));
   const [budgetUsd, setBudgetUsd] = useState("");
+  const [policyId, setPolicyId] = useState("");
   const [bots, setBots] = useState(presetBots);
 
   const [submitted, setSubmitted] = useState(false);
@@ -165,6 +166,7 @@ export default function CreateGroupCard() {
           budgetUsd.trim() === ""
             ? undefined
             : Math.round(Number(budgetUsd) * 1_000_000),
+        policyId: policyId.trim() === "" ? undefined : Number(policyId),
         members: bots.map((b) => ({
           name: b.name.trim(),
           roleTitle: b.roleTitle.trim(),
@@ -399,6 +401,26 @@ export default function CreateGroupCard() {
             <p className="text-2xs text-muted-foreground">
               ٠ = بدون سقف. يتوقف التشغيل تلقائياً عند بلوغ السقف.
             </p>
+          </div>
+          <div className="space-y-1.5">
+            <label
+              htmlFor={`${uid}-policy`}
+              className="block text-xs font-semibold text-foreground-secondary"
+            >
+              معرّف السياسة (اختياري)
+            </label>
+            <input
+              id={`${uid}-policy`}
+              data-ocid="groups.policy_input"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              value={policyId}
+              onChange={(e) => setPolicyId(e.target.value)}
+              className={cn(fieldClass, "max-w-32 text-center")}
+              dir="ltr"
+              placeholder="0"
+            />
           </div>
           <p className="text-2xs text-muted-foreground">
             تتوقف المجموعة تلقائياً عند بلوغ هذا العدد من الأدوار.

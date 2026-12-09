@@ -167,6 +167,8 @@ type backupRunRow struct {
 	TokensTotal  int64  `json:"tokensTotal"`
 	CostMicros   int64  `json:"costMicros"`
 	BudgetMicros int64  `json:"budgetMicros"`
+	PolicyID     *int64 `json:"policyId,omitempty"`
+	VerdictJSON  string `json:"verdictJson,omitempty"`
 	StartedAt    int64  `json:"startedAt"`
 	EndedAt      int64  `json:"endedAt"`
 }
@@ -608,17 +610,24 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	// 6b. Runs
 	runRows, err := q.QueryContext(ctx, `
 		SELECT id, group_id, status, COALESCE(end_reason, ''), COALESCE(end_note, ''),
-		       tokens_total, cost_micros, budget_micros, started_at, ended_at
+		       tokens_total, cost_micros, budget_micros, policy_id, COALESCE(verdict_json, ''),
+		       started_at, ended_at
 		FROM runs ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	for runRows.Next() {
 		var r backupRunRow
+		var pid sql.NullInt64
 		if err := runRows.Scan(&r.ID, &r.GroupID, &r.Status, &r.EndReason, &r.EndNote,
-			&r.TokensTotal, &r.CostMicros, &r.BudgetMicros, &r.StartedAt, &r.EndedAt); err != nil {
+			&r.TokensTotal, &r.CostMicros, &r.BudgetMicros, &pid, &r.VerdictJSON,
+			&r.StartedAt, &r.EndedAt); err != nil {
 			runRows.Close()
 			return nil, err
+		}
+		if pid.Valid {
+			v := pid.Int64
+			r.PolicyID = &v
 		}
 		snap.Runs = append(snap.Runs, r)
 	}
@@ -984,10 +993,10 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 			if _, err := conn.ExecContext(ctx, `
 				INSERT INTO runs
 				  (id, group_id, status, end_reason, end_note, tokens_total, cost_micros,
-				   budget_micros, started_at, ended_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				   budget_micros, policy_id, verdict_json, started_at, ended_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				r.ID, r.GroupID, r.Status, r.EndReason, r.EndNote, r.TokensTotal, r.CostMicros,
-				r.BudgetMicros, r.StartedAt, r.EndedAt); err != nil {
+				r.BudgetMicros, r.PolicyID, r.VerdictJSON, r.StartedAt, r.EndedAt); err != nil {
 				return err
 			}
 		}

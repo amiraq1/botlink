@@ -26,16 +26,17 @@ type RoomExportEvent struct {
 	ReplyToID int64  `json:"replyToId,omitempty"`
 	// RunID, EndReason and EndNote describe the run ledger. They are additive
 	// and omitted when empty, so old consumers keep working.
-	RunID      int64         `json:"runId,omitempty"`
-	EndReason  string        `json:"endReason,omitempty"`
-	EndNote    string        `json:"endNote,omitempty"`
-	SummarySeq *int64        `json:"summarySeq,omitempty"`
-	ToolName   string        `json:"toolName,omitempty"`
-	CallID     string        `json:"callId,omitempty"`
-	Arguments  string        `json:"arguments,omitempty"`
-	Result     string        `json:"result,omitempty"`
-	Error      string        `json:"error,omitempty"`
-	Usage      *UsageSummary `json:"usage,omitempty"`
+	RunID       int64         `json:"runId,omitempty"`
+	EndReason   string        `json:"endReason,omitempty"`
+	EndNote     string        `json:"endNote,omitempty"`
+	VerdictJSON string        `json:"verdictJson,omitempty"`
+	SummarySeq  *int64        `json:"summarySeq,omitempty"`
+	ToolName    string        `json:"toolName,omitempty"`
+	CallID      string        `json:"callId,omitempty"`
+	Arguments   string        `json:"arguments,omitempty"`
+	Result      string        `json:"result,omitempty"`
+	Error       string        `json:"error,omitempty"`
+	Usage       *UsageSummary `json:"usage,omitempty"`
 }
 
 var (
@@ -352,16 +353,16 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 	// 5. Run ledger: one event per run with its explicit end reason.
 	runRows, err := s.readExec().QueryContext(ctx, `
 		SELECT id, status, COALESCE(end_reason, ''), COALESCE(end_note, ''),
-		       tokens_total, cost_micros, budget_micros, started_at, ended_at
+		       tokens_total, cost_micros, budget_micros, COALESCE(verdict_json, ''), started_at, ended_at
 		FROM runs WHERE group_id = ? ORDER BY started_at ASC, id ASC`, groupID)
 	if err != nil {
 		return nil, err
 	}
 	for runRows.Next() {
 		var id, tokensTotal, costMicros, budgetMicros, startedAt, endedAt int64
-		var status, endReason, endNote string
+		var status, endReason, endNote, verdictJSON string
 		if err := runRows.Scan(&id, &status, &endReason, &endNote,
-			&tokensTotal, &costMicros, &budgetMicros, &startedAt, &endedAt); err != nil {
+			&tokensTotal, &costMicros, &budgetMicros, &verdictJSON, &startedAt, &endedAt); err != nil {
 			runRows.Close()
 			return nil, err
 		}
@@ -376,14 +377,15 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 			order: 5,
 			seqID: id,
 			ev: RoomExportEvent{
-				EventType: "run_ended",
-				GroupID:   groupID,
-				Timestamp: tsAt,
-				RunID:     id,
-				Status:    status,
-				EndReason: endReason,
-				EndNote:   RedactSecrets(endNote, secrets),
-				Usage:     &u,
+				EventType:   "run_ended",
+				GroupID:     groupID,
+				Timestamp:   tsAt,
+				RunID:       id,
+				Status:      status,
+				EndReason:   endReason,
+				EndNote:     RedactSecrets(endNote, secrets),
+				VerdictJSON: RedactSecrets(verdictJSON, secrets),
+				Usage:       &u,
 			},
 		})
 	}

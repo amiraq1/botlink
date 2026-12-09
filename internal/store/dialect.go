@@ -593,6 +593,34 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_run_seq ON turns(run_id, seq);
 `)
 			},
 		},
+		{
+			version: 18,
+			name:    "018_policies_and_verdict",
+			apply: func(ctx context.Context, tx *sql.Tx) error {
+				if err := pgEnsureColumn(ctx, tx, "groups", "policy_id", "BIGINT"); err != nil {
+					return err
+				}
+				if err := pgEnsureColumn(ctx, tx, "runs", "policy_id", "BIGINT"); err != nil {
+					return err
+				}
+				if err := pgEnsureColumn(ctx, tx, "runs", "verdict_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+				return execAll(ctx, tx, `
+CREATE TABLE IF NOT EXISTS policies (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'rules',
+  speaker_strategy TEXT NOT NULL DEFAULT 'rules',
+  max_rounds BIGINT NOT NULL DEFAULT 20,
+  budget_micros BIGINT NOT NULL DEFAULT 0,
+  end_rules_json TEXT NOT NULL DEFAULT '',
+  judge_rubric_json TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+`)
+			},
+		},
 	}
 
 	for _, m := range migrations {

@@ -303,6 +303,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/runs", s.requireAdmin(s.handleListGroupRuns))
 	s.mux.HandleFunc("GET /api/admin/runs/{runId}/turns", s.requireAdmin(s.handleListRunTurns))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/budget", s.requireAdmin(s.handleSetGroupBudget))
+	s.mux.HandleFunc("POST /api/admin/groups/{id}/policy", s.requireAdmin(s.handleSetGroupPolicy))
+	s.mux.HandleFunc("POST /api/admin/groups/{id}/moderate-stop", s.requireAdmin(s.handleModerateStop))
+	s.mux.HandleFunc("GET /api/admin/policies", s.requireAdmin(s.handleListPolicies))
+	s.mux.HandleFunc("POST /api/admin/policies", s.requireAdmin(s.handleCreatePolicy))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events.jsonl", s.requireAdmin(s.handleExportGroupEventsJSONL))
 	s.mux.HandleFunc("GET /api/admin/groups/{id}/events", s.requireAdmin(s.handleGroupEvents))
 	s.mux.HandleFunc("POST /api/admin/groups/{id}/leader-message", s.requireAdmin(s.handleLeaderMessage))
@@ -1374,6 +1378,60 @@ func (s *Server) handleSetGroupBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSetGroupPolicy(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	var body struct {
+		PolicyID int64 `json:"policyId"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.store.SetGroupPolicy(r.Context(), id, body.PolicyID, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleModerateStop(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.groupID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid group id")
+		return
+	}
+	if err := s.store.ModeratorDecide(r.Context(), id, s.nowMs()); err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.store.ListPolicies(r.Context())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
+	var in store.Policy
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	id, err := s.store.CreatePolicy(r.Context(), in, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
 func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {

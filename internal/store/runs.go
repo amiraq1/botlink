@@ -70,8 +70,24 @@ type Run struct {
 	TokensTotal  int64  `json:"tokensTotal,omitempty"`
 	CostMicros   int64  `json:"costMicros,omitempty"`
 	BudgetMicros int64  `json:"budgetMicros,omitempty"`
+	PolicyID     *int64 `json:"policyId,omitempty"`
+	VerdictJSON  string `json:"verdictJson,omitempty"`
 	StartedAt    int64  `json:"startedAt"`
 	EndedAt      int64  `json:"endedAt,omitempty"`
+}
+
+// Policy is a conversation policy that drives speaker strategy, end rules and
+// an optional judge rubric.
+type Policy struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Mode            string `json:"mode"`
+	SpeakerStrategy string `json:"speakerStrategy"`
+	MaxRounds       int64  `json:"maxRounds"`
+	BudgetMicros    int64  `json:"budgetMicros,omitempty"`
+	EndRulesJSON    string `json:"endRulesJson,omitempty"`
+	JudgeRubricJSON string `json:"judgeRubricJson,omitempty"`
+	CreatedAt       int64  `json:"createdAt"`
 }
 
 // Turn is one recorded member turn inside a run.
@@ -327,9 +343,9 @@ func (s *Store) ensureRunTx(ctx context.Context, conn runQuerier, g *Group, nowM
 	budget := g.BudgetMicros
 	var id int64
 	err := conn.QueryRowContext(ctx,
-		`INSERT INTO runs (group_id, status, end_reason, end_note, tokens_total, cost_micros, budget_micros, started_at, ended_at)
-		 VALUES (?, ?, '', '', 0, 0, ?, ?, 0) RETURNING id`,
-		g.ID, RunStatusActive, budget, nowMs).Scan(&id)
+		`INSERT INTO runs (group_id, status, end_reason, end_note, tokens_total, cost_micros, budget_micros, policy_id, started_at, ended_at)
+		 VALUES (?, ?, '', '', 0, 0, ?, ?, ?, 0) RETURNING id`,
+		g.ID, RunStatusActive, budget, g.PolicyID, nowMs).Scan(&id)
 	return id, err
 }
 
@@ -354,9 +370,14 @@ func (s *Store) closeRunTx(ctx context.Context, conn runQuerier, groupID int64, 
 	if nowMs <= 0 {
 		nowMs = time.Now().UnixMilli()
 	}
+	// Generate a deterministic verdict so every run ends with a clear summary.
+	verdict := Verdict{Decision: reason, Confidence: 0.5}
+	verdict.Summary = "Run ended: " + reason
+	verdict.ActionItems = []string{}
+	verdictJSON := marshalVerdict(verdict)
 	if _, err := conn.ExecContext(ctx,
-		`UPDATE runs SET status = ?, end_reason = ?, end_note = ?, ended_at = ? WHERE id = ?`,
-		RunStatusEnded, reason, note, nowMs, id); err != nil {
+		`UPDATE runs SET status = ?, end_reason = ?, end_note = ?, verdict_json = ?, ended_at = ? WHERE id = ?`,
+		RunStatusEnded, reason, note, verdictJSON, nowMs, id); err != nil {
 		return err
 	}
 	s.forgetRun(id)
@@ -482,7 +503,8 @@ func (s *Store) ListRuns(ctx context.Context, groupID, limit int64) ([]Run, erro
 	}
 	rows, err := s.readExec().QueryContext(ctx,
 		`SELECT id, group_id, status, COALESCE(end_reason, ''), COALESCE(end_note, ''),
-		        tokens_total, cost_micros, budget_micros, started_at, ended_at
+		        tokens_total, cost_micros, budget_micros, policy_id, COALESCE(verdict_json, ''),
+		        started_at, ended_at
 		 FROM runs WHERE group_id = ? ORDER BY started_at DESC, id DESC LIMIT ?`,
 		groupID, limit)
 	if err != nil {
@@ -493,7 +515,8 @@ func (s *Store) ListRuns(ctx context.Context, groupID, limit int64) ([]Run, erro
 	for rows.Next() {
 		var r Run
 		if err := rows.Scan(&r.ID, &r.GroupID, &r.Status, &r.EndReason, &r.EndNote,
-			&r.TokensTotal, &r.CostMicros, &r.BudgetMicros, &r.StartedAt, &r.EndedAt); err != nil {
+			&r.TokensTotal, &r.CostMicros, &r.BudgetMicros, &r.PolicyID, &r.VerdictJSON,
+			&r.StartedAt, &r.EndedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
