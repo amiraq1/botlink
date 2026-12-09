@@ -16,13 +16,13 @@ import {
   MAX_SKILL_CONTENT_CHARS,
   MAX_SKILL_NAME_CHARS,
   MAX_SUMMARY_CHARS,
+  type RunRow,
   TurnMode,
+  type TurnRow,
   type UsageSummary,
   fetchGroupEventsJsonl,
   listGroupRuns,
   listRunTurns,
-  type RunRow,
-  type TurnRow,
 } from "@/lib/api";
 import {
   buildMarkdownFilename,
@@ -970,9 +970,10 @@ export function RunSummarySection({ group }: { group: Group }) {
   const avgCost = endedRuns.length > 0 ? totalCost / endedRuns.length : 0;
   const allTurns = Object.values(turnsByRun).flat();
   const timeoutCount = allTurns.filter((t) => t.timeout).length;
-  const timeoutRate =
-    allTurns.length > 0 ? timeoutCount / allTurns.length : 0;
-  const costs = (runs ?? []).map((r) => r.costMicros ?? 0).sort((a, b) => a - b);
+  const timeoutRate = allTurns.length > 0 ? timeoutCount / allTurns.length : 0;
+  const costs = (runs ?? [])
+    .map((r) => r.costMicros ?? 0)
+    .sort((a, b) => a - b);
   const p95 =
     costs.length > 0
       ? costs[Math.min(costs.length - 1, Math.ceil(0.95 * costs.length) - 1)]

@@ -434,11 +434,17 @@ export interface TurnRow {
   createdAt: number;
 }
 
-export async function listGroupRuns(id: GroupId, limit = 50): Promise<RunRow[]> {
+export async function listGroupRuns(
+  id: GroupId,
+  limit = 50,
+): Promise<RunRow[]> {
   return request<RunRow[]>(`/api/admin/groups/${id}/runs?limit=${limit}`);
 }
 
-export async function listRunTurns(runId: number, limit = 500): Promise<TurnRow[]> {
+export async function listRunTurns(
+  runId: number,
+  limit = 500,
+): Promise<TurnRow[]> {
   return request<TurnRow[]>(`/api/admin/runs/${runId}/turns?limit=${limit}`);
 }
 

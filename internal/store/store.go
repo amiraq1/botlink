@@ -517,6 +517,11 @@ type Store struct {
 	turnsWG      sync.WaitGroup
 	turnMu       sync.Mutex
 	turnHist     map[int64][]string
+
+	// Per-run monotonic sequence counter for turns. Seeded from the DB on first
+	// use so async (deferred) inserts cannot reuse a seq.
+	runSeqMu sync.Mutex
+	runSeq   map[int64]int64
 }
 
 // SetEncryptionKey sets the AES-256-GCM encryption key used for securing agent tokens at rest.

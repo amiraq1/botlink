@@ -291,6 +291,9 @@ func (s *Store) forgetRun(runID int64) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	delete(s.turnHist, runID)
+	s.runSeqMu.Lock()
+	delete(s.runSeq, runID)
+	s.runSeqMu.Unlock()
 }
 
 // ---------------------------------------------------------------------------
@@ -419,11 +422,22 @@ func (s *Store) applyRunUsageTx(ctx context.Context, conn runQuerier, g *Group, 
 	}
 	score := s.RepetitionScore(runID, output)
 
-	var seq int64
-	if err := conn.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(seq), 0) + 1 FROM turns WHERE run_id = ?`, runID).Scan(&seq); err != nil {
-		seq = 0
+	// Allocate the next seq from an in-memory per-run counter (seeded from the
+	// DB on first use). The turns table is written asynchronously, so MAX(seq)
+	// there would race and reuse a seq.
+	s.runSeqMu.Lock()
+	if s.runSeq == nil {
+		s.runSeq = map[int64]int64{}
 	}
+	seq, ok := s.runSeq[runID]
+	if !ok {
+		var max int64
+		_ = conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM turns WHERE run_id = ?`, runID).Scan(&max)
+		seq = max
+	}
+	seq++
+	s.runSeq[runID] = seq
+	s.runSeqMu.Unlock()
 	if _, err := conn.ExecContext(ctx,
 		`UPDATE runs SET tokens_total = tokens_total + ?, cost_micros = cost_micros + ? WHERE id = ?`,
 		tokensIn+tokensOut, costMicros, runID); err != nil {
