@@ -133,6 +133,7 @@ type Server struct {
 	roomIPLimiter   RateLimiter
 	badTokenLimiter RateLimiter
 	toolCallLimiter RateLimiter
+	noteLimiter     RateLimiter
 
 	webhookClient *SafeWebhookClient
 
@@ -202,6 +203,7 @@ func New(cfg Config, st *store.Store) *Server {
 		roomIPLimiter:             orRateLimiter(cfg.RoomIPLimiter, func() RateLimiter { return newWindowLimiter(180, time.Minute, 8192) }),
 		badTokenLimiter:           orRateLimiter(cfg.BadTokenLimiter, func() RateLimiter { return newWindowLimiter(15, time.Minute, 4096) }),
 		toolCallLimiter:           orRateLimiter(cfg.ToolCallLimiter, func() RateLimiter { return newWindowLimiter(20, time.Minute, 8192) }),
+		noteLimiter:               newWindowLimiter(6, time.Minute, 4096),
 		webhookClient:             NewSafeWebhookClient(AllowPrivateHostsConfig(), AllowHTTPConfig(cfg.Production), 15*time.Second),
 		activeToolExecs:           make(map[int64]activeToolExecution),
 	}
@@ -288,6 +290,7 @@ func (s *Server) routes() {
 	// Public agent room: never requires auth, never leaks tokens.
 	s.mux.HandleFunc("GET /api/room/{token}", s.handleRoomState)
 	s.mux.HandleFunc("POST /api/room/{token}/reply", s.handleRoomReply)
+	s.mux.HandleFunc("POST /api/room/{token}/note", s.handleRoomNote)
 	s.mux.HandleFunc("POST /api/room/{token}/tool-call", s.handleRoomToolCall)
 	s.mux.HandleFunc("GET /api/room/{token}/events", s.handleRoomEvents)
 
@@ -882,6 +885,16 @@ func roomETagSeed(state *store.RoomState) string {
 	for _, sm := range state.Summaries {
 		fmt.Fprintf(&b, "%d:%d:%s|", sm.SummarySeq, sm.TurnSeq, sm.Content)
 	}
+	fmt.Fprintf(&b, "|%d|", len(state.SharedNotes))
+	for _, n := range state.SharedNotes {
+		fmt.Fprintf(&b, "%d:%s:%s|", n.ID, n.BotID, n.Content)
+	}
+	if pc := state.PeerContext; pc != nil {
+		fmt.Fprintf(&b, "|%d|", len(pc.Messages))
+		for _, m := range pc.Messages {
+			fmt.Fprintf(&b, "%d:%s:%s:%t|", m.ID, m.Intent, strings.Join(m.AddressedTo, ","), m.ToYou)
+		}
+	}
 	return b.String()
 }
 
@@ -918,9 +931,12 @@ func (s *Server) handleRoomReply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. Parse request body capped at 64KB
+	// addressedTo is deliberately absent: mentions are derived on the server.
 	var body struct {
 		ExpectedTurnSeq int64              `json:"expectedTurnSeq"`
 		Content         string             `json:"content"`
+		Intent          string             `json:"intent"`
+		ReplyToID       int64              `json:"replyToId"`
 		Tokens          *store.UsageTokens `json:"tokens"`
 		Cost            *store.UsageCost   `json:"cost"`
 	}
@@ -929,8 +945,14 @@ func (s *Server) handleRoomReply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Submit reply, optional usage, and update presence
-	accepted, recordedTokens, recordedCost, err := s.store.SubmitBotReplyWithUsage(
-		r.Context(), token, body.ExpectedTurnSeq, body.Content,
+	accepted, recordedTokens, recordedCost, err := s.store.SubmitBotReplyWithEnvelope(
+		r.Context(), token,
+		store.ReplyInput{
+			ExpectedTurnSeq: body.ExpectedTurnSeq,
+			Content:         body.Content,
+			Intent:          body.Intent,
+			ReplyToID:       body.ReplyToID,
+		},
 		store.ReplyUsageInput{Tokens: body.Tokens, Cost: body.Cost},
 		s.nowMs(),
 	)
@@ -950,6 +972,54 @@ func (s *Server) handleRoomReply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleRoomNote stores one short shared note for the whole group. It is
+// additive: bots that never call it behave exactly as before.
+func (s *Server) handleRoomNote(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	ip := s.clientIP(r)
+	now := time.Now()
+
+	if !s.checkIPLimit(w, ip, now) {
+		return
+	}
+	exists, err := s.store.MemberExistsByToken(r.Context(), token)
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	if !exists {
+		if ok, retry := s.badTokenLimiter.Check(ip, now); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeError(w, http.StatusTooManyRequests, "too many bad token attempts, try again later")
+			return
+		}
+		s.badTokenLimiter.Hit(ip, now)
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if !s.roomTokenRateOK(w, r, token, true) {
+		return
+	}
+	if ok, retry := s.noteLimiter.Allow(tokenBucketKey(ip, token), now); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		writeError(w, http.StatusTooManyRequests, "too many notes, try again later")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if !decodeRoomJSON(w, r, &body) {
+		return
+	}
+	note, err := s.store.AddGroupNote(r.Context(), token, body.Content, s.nowMs())
+	if err != nil {
+		s.handleStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-cache")
+	writeJSON(w, http.StatusOK, note)
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,8 +1094,8 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 		b.WriteString(queued)
 		b.WriteByte(',')
 	}
-	fmt.Fprintf(&b, "|%d|%d|%d|%d|", d.Group.MockDelaySec, d.Group.TurnStartedAt,
-		d.Group.SkipStreak, d.Group.UpdatedAt)
+	fmt.Fprintf(&b, "|%d|%d|%d|%d|%d|%d|", d.Group.MockDelaySec, d.Group.TurnStartedAt,
+		d.Group.SkipStreak, d.Group.DirectedStreak, d.Group.LastHandoffAt, d.Group.UpdatedAt)
 	for _, m := range d.Members {
 		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%d:%d:%d:%d:%d:%d:%s:%s|", m.BotID, m.Name, m.RoleTitle,
 			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online,

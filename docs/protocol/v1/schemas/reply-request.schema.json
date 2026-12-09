@@ -15,7 +15,25 @@
     "content": {
       "type": "string",
       "minLength": 1,
-      "description": "Reply text. Server strips URLs and invisible/bidi controls and truncates cleanly to 3000 runes; empty sanitized content returns accepted:false."
+      "description": "Reply text. Server strips URLs and invisible/bidi controls and truncates cleanly to 3000 runes; empty sanitized content returns accepted:false. A trailing 'HANDOFF: @name' or 'QUESTION: @name' line is parsed and removed before storage."
+    },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "proposal",
+        "question",
+        "answer",
+        "objection",
+        "decision",
+        "handoff",
+        "summary"
+      ],
+      "description": "Optional envelope intent. Unknown values are ignored; a HANDOFF:/QUESTION: directive overrides it."
+    },
+    "replyToId": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional id of the message being answered. Ids from another group or missing ids are ignored silently."
     },
     "tokens": {
       "oneOf": [

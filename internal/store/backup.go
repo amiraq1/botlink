@@ -94,6 +94,8 @@ type backupGroupRow struct {
 	MockDelaySec     int64   `json:"mockDelaySec"`
 	TurnStartedAt    int64   `json:"turnStartedAt"`
 	SkipStreak       int64   `json:"skipStreak"`
+	DirectedStreak   int64   `json:"directedStreak,omitempty"`
+	LastHandoffAt    int64   `json:"lastHandoffAt,omitempty"`
 	CreatedAt        int64   `json:"createdAt"`
 	UpdatedAt        int64   `json:"updatedAt"`
 }
@@ -129,6 +131,9 @@ type backupMessageRow struct {
 	SenderColor string `json:"senderColor"`
 	Role        string `json:"role"`
 	Content     string `json:"content"`
+	Intent      string `json:"intent,omitempty"`
+	ReplyToID   int64  `json:"replyToId,omitempty"`
+	AddressedTo string `json:"addressedTo,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
 }
 
@@ -393,7 +398,9 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 	gRows, err := q.QueryContext(ctx, `
 		SELECT id, name, description, topic, shared_context, status, turn_mode,
 		       max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
-		       mock_delay_sec, turn_started_at, skip_streak, created_at, updated_at
+		       mock_delay_sec, turn_started_at, skip_streak,
+		       COALESCE(directed_streak, 0), COALESCE(last_handoff_at, 0),
+		       created_at, updated_at
 		FROM groups ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -404,7 +411,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		if err := gRows.Scan(&r.ID, &r.Name, &r.Description, &r.Topic, &r.SharedContext,
 			&r.Status, &r.TurnMode, &r.MaxTurns, &r.TurnSeq, &r.TurnEpoch,
 			&cur, &r.TurnQueueJSON, &r.MockDelaySec, &r.TurnStartedAt, &r.SkipStreak,
-			&r.CreatedAt, &r.UpdatedAt); err != nil {
+			&r.DirectedStreak, &r.LastHandoffAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			gRows.Close()
 			return nil, err
 		}
@@ -461,7 +468,8 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 
 	// 3. Messages
 	msgRows, err := q.QueryContext(ctx, `
-		SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content,
+		       COALESCE(intent, ''), COALESCE(reply_to_id, 0), COALESCE(addressed_to, ''), created_at
 		FROM messages ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -470,7 +478,8 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		var r backupMessageRow
 		var ts sql.NullInt64
 		if err := msgRows.Scan(&r.ID, &r.GroupID, &ts, &r.SenderBotID, &r.SenderName,
-			&r.SenderColor, &r.Role, &r.Content, &r.CreatedAt); err != nil {
+			&r.SenderColor, &r.Role, &r.Content, &r.Intent, &r.ReplyToID, &r.AddressedTo,
+			&r.CreatedAt); err != nil {
 			msgRows.Close()
 			return nil, err
 		}
@@ -841,11 +850,13 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 				INSERT INTO groups
 				  (id, name, description, topic, shared_context, status, turn_mode,
 				   max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
-				   mock_delay_sec, turn_started_at, skip_streak, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				   mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
+				   created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				g.ID, g.Name, g.Description, g.Topic, g.SharedContext, g.Status, g.TurnMode,
 				g.MaxTurns, g.TurnSeq, g.TurnEpoch, g.CurrentTurnBotID, tq,
-				g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.CreatedAt, g.UpdatedAt); err != nil {
+				g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak, g.LastHandoffAt,
+				g.CreatedAt, g.UpdatedAt); err != nil {
 				return err
 			}
 			noteChange(ctx, g.ID)
@@ -883,10 +894,12 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 		for _, msg := range snap.Messages {
 			if _, err := conn.ExecContext(ctx, `
 				INSERT INTO messages
-				  (id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				  (id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content,
+				   intent, reply_to_id, addressed_to, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				msg.ID, msg.GroupID, msg.TurnSeq, msg.SenderBotID, msg.SenderName,
-				msg.SenderColor, msg.Role, msg.Content, msg.CreatedAt); err != nil {
+				msg.SenderColor, msg.Role, msg.Content, msg.Intent, msg.ReplyToID,
+				msg.AddressedTo, msg.CreatedAt); err != nil {
 				return err
 			}
 		}

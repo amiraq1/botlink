@@ -28,6 +28,28 @@ import (
 )
 
 const (
+	// directedStreakLimit is the number of consecutive @mention-directed turns
+	// after which auto_round_robin falls back to silent rotation.
+	directedStreakLimit = int64(3)
+	// peerContextDefault caps messages in the condensed peer context.
+	peerContextDefault = int64(12)
+	peerContextMax     = int64(30)
+	// MaxNoteRunes / MaxNotesPerTurn / MaxSharedNotesRunes bound group notes.
+	MaxNoteRunes      = int64(280)
+	MaxNotesPerTurn   = int64(3)
+	MaxSharedNotesRun = int64(1200)
+)
+
+var peerContextLimit = peerContextDefault
+
+// SetPeerContextLimit overrides the peer-context message count (clamped).
+func SetPeerContextLimit(n int64) {
+	if n >= 1 && n <= peerContextMax {
+		peerContextLimit = n
+	}
+}
+
+const (
 	// OnlineWindowMs mirrors groups.mo onlineWindowNs (45 seconds).
 	OnlineWindowMs = int64(45_000)
 
@@ -135,8 +157,12 @@ type Group struct {
 	MockDelaySec     int64    `json:"mockDelaySec"`
 	TurnStartedAt    int64    `json:"turnStartedAt"`
 	SkipStreak       int64    `json:"skipStreak"`
-	CreatedAt        int64    `json:"createdAt"`
-	UpdatedAt        int64    `json:"updatedAt"`
+	// DirectedStreak counts consecutive @mention-directed turns in
+	// auto_round_robin; reaching directedStreakLimit falls back to rotation.
+	DirectedStreak int64 `json:"directedStreak"`
+	LastHandoffAt  int64 `json:"lastHandoffAt"`
+	CreatedAt      int64 `json:"createdAt"`
+	UpdatedAt      int64 `json:"updatedAt"`
 }
 
 type Member struct {
@@ -289,7 +315,42 @@ type Message struct {
 	SenderColor string `json:"senderColor"`
 	Role        string `json:"role"` // bot | leader
 	Content     string `json:"content"`
-	CreatedAt   int64  `json:"createdAt"`
+	// Intent is the optional envelope intent (proposal|question|answer|...).
+	Intent string `json:"intent,omitempty"`
+	// ReplyToID is the message this reply answers (0 = none). Validated to
+	// belong to the same group before it is stored.
+	ReplyToID int64 `json:"replyToId,omitempty"`
+	// AddressedTo lists member bot ids derived from @mentions on the server.
+	AddressedTo []string `json:"addressedTo,omitempty"`
+	// ToYou is a per-viewer flag set on the condensed peer context only.
+	ToYou     bool  `json:"toYou,omitempty"`
+	CreatedAt int64 `json:"createdAt"`
+}
+
+// SharedNote is a short note one member stores for the whole group.
+type SharedNote struct {
+	ID        int64  `json:"id"`
+	BotID     string `json:"botId"`
+	BotName   string `json:"botName"`
+	Content   string `json:"content"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// PeerSummary is the one-line per-member line of the condensed peer context.
+type PeerSummary struct {
+	BotID          string `json:"botId"`
+	Name           string `json:"name"`
+	Online         bool   `json:"online"`
+	IsTurn         bool   `json:"isTurn"`
+	LastIntent     string `json:"lastIntent,omitempty"`
+	LastActivityAt int64  `json:"lastActivityAt"`
+}
+
+// PeerContext is the condensed dialogue snapshot handed to one bot: the newest
+// messages (directed ones first) plus a one-line summary per member.
+type PeerContext struct {
+	Messages []Message     `json:"messages"`
+	Peers    []PeerSummary `json:"peers"`
 }
 
 type GroupSummary struct {
@@ -358,9 +419,13 @@ type RoomState struct {
 	SharedContext string              `json:"sharedContext,omitempty"`
 	Skills        []RoomSkill         `json:"skills,omitempty"`
 	Summaries     []GroupSummaryEntry `json:"summaries,omitempty"`
-	IsYourTurn    bool                `json:"isYourTurn"`
-	Messages      []Message           `json:"messages"`
-	Tools         []PublicTool        `json:"tools"`
+	// SharedNotes are the newest group notes for this bot (bounded total size).
+	SharedNotes []SharedNote `json:"sharedNotes,omitempty"`
+	// PeerContext is the condensed dialogue snapshot (messages + peer lines).
+	PeerContext *PeerContext `json:"peerContext,omitempty"`
+	IsYourTurn  bool         `json:"isYourTurn"`
+	Messages    []Message    `json:"messages"`
+	Tools       []PublicTool `json:"tools"`
 }
 
 type MemberInput struct {
@@ -457,7 +522,7 @@ func (s *Store) writeExec() sqlExecutor {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 15
+const CurrentSchemaVersion = 16
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1472,6 +1537,44 @@ CREATE INDEX IF NOT EXISTS idx_room_usage_group_bot ON room_usage_records(group_
 				return err
 			},
 		},
+		{
+			version: 16,
+			name:    "016_message_envelope_and_group_notes",
+			apply: func(ctx context.Context, conn sqlExecutor) error {
+				msgCols := [][2]string{
+					{"intent", "TEXT NOT NULL DEFAULT ''"},
+					{"reply_to_id", "INTEGER NOT NULL DEFAULT 0"},
+					{"addressed_to", "TEXT NOT NULL DEFAULT ''"},
+				}
+				for _, c := range msgCols {
+					if _, err := ensureConnColumn(ctx, conn, "messages", c[0], c[1]); err != nil {
+						return err
+					}
+				}
+				grpCols := [][2]string{
+					{"directed_streak", "INTEGER NOT NULL DEFAULT 0"},
+					{"last_handoff_at", "INTEGER NOT NULL DEFAULT 0"},
+				}
+				for _, c := range grpCols {
+					if _, err := ensureConnColumn(ctx, conn, "groups", c[0], c[1]); err != nil {
+						return err
+					}
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS group_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  bot_id TEXT NOT NULL DEFAULT '',
+  bot_name TEXT NOT NULL DEFAULT '',
+  turn_seq INTEGER NOT NULL DEFAULT 0,
+  content TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_group_notes_group ON group_notes(group_id, id DESC);
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -2056,7 +2159,8 @@ func scanGroup(row *sql.Row) (*Group, error) {
 	var queue string
 	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.SharedContext, &g.Status, &g.TurnMode,
 		&g.MaxTurns, &g.TurnSeq, &g.TurnEpoch, &current, &queue, &g.MockDelaySec,
-		&g.TurnStartedAt, &g.SkipStreak, &g.CreatedAt, &g.UpdatedAt)
+		&g.TurnStartedAt, &g.SkipStreak, &g.DirectedStreak, &g.LastHandoffAt,
+		&g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -2074,7 +2178,8 @@ func scanGroup(row *sql.Row) (*Group, error) {
 }
 
 const groupCols = `id, name, description, topic, shared_context, status, turn_mode, max_turns, turn_seq, turn_epoch,
-	current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, skip_streak, created_at, updated_at`
+	current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
+	created_at, updated_at`
 
 func loadGroupSkills(ctx context.Context, q querier, groupID int64) ([]GroupSkill, error) {
 	rows, err := q.QueryContext(ctx,
@@ -2374,7 +2479,7 @@ func loadMemberByToken(ctx context.Context, q querier, token string, key []byte)
 // so mock replies can quote without loading the whole buffered history.
 func loadLastMessage(ctx context.Context, q querier, groupID int64) (*Message, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at
 		 FROM messages WHERE group_id = ? ORDER BY id DESC LIMIT 1`, groupID)
 	if err != nil {
 		return nil, err
@@ -2395,7 +2500,7 @@ func loadLastMessage(ctx context.Context, q querier, groupID int64) (*Message, e
 // so concurrent mock members cannot quote each other's hidden replies.
 func loadLastMessageBeforeTurn(ctx context.Context, q querier, groupID, openTurnSeq int64) (*Message, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at
 		 FROM messages
 		 WHERE group_id = ?
 		   AND NOT (turn_seq = ? AND role = 'bot' AND sender_bot_id != 'system')
@@ -2434,7 +2539,7 @@ func loadVisibleMessagesPageForBot(ctx context.Context, q querier, g *Group, vie
 		return loadMessagesPage(ctx, q, g.ID, 0, 0, limit)
 	}
 	rows, err := q.QueryContext(ctx,
-		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		`SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at
 		 FROM (
 			SELECT * FROM messages
 			WHERE group_id = ?
@@ -2465,15 +2570,15 @@ func loadMessagesPage(ctx context.Context, q querier, groupID, beforeID, afterID
 	var args []any
 	switch {
 	case beforeID > 0:
-		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at
 			 FROM messages WHERE group_id = ? AND id < ? ORDER BY id DESC LIMIT ?`
 		args = []any{groupID, beforeID, limit}
 	case afterID > 0:
-		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at
 			 FROM messages WHERE group_id = ? AND id > ? ORDER BY id ASC LIMIT ?`
 		args = []any{groupID, afterID, limit}
 	default:
-		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at
+		query = `SELECT id, group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at
 			 FROM (SELECT * FROM messages WHERE group_id = ? ORDER BY id DESC LIMIT ?) AS recent
 			 ORDER BY id ASC`
 		args = []any{groupID, limit}
@@ -2500,13 +2605,17 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var turnSeq sql.NullInt64
+		var addressedRaw string
 		if err := rows.Scan(&m.ID, &m.GroupID, &turnSeq, &m.SenderBotID, &m.SenderName,
-			&m.SenderColor, &m.Role, &m.Content, &m.CreatedAt); err != nil {
+			&m.SenderColor, &m.Role, &m.Content, &m.Intent, &m.ReplyToID, &addressedRaw, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		if turnSeq.Valid {
 			v := turnSeq.Int64
 			m.TurnSeq = &v
+		}
+		if addressedRaw != "" && addressedRaw != "[]" {
+			_ = json.Unmarshal([]byte(addressedRaw), &m.AddressedTo)
 		}
 		msgs = append(msgs, m)
 	}
@@ -2539,9 +2648,10 @@ func (s *Store) saveGroup(ctx context.Context, q querier, g *Group) error {
 	if _, err := ex.ExecContext(ctx,
 		`UPDATE groups SET name=?, description=?, topic=?, status=?, turn_mode=?, max_turns=?,
 		 turn_seq=?, turn_epoch=?, current_turn_bot_id=?, turn_queue=?, mock_delay_sec=?, turn_started_at=?,
-		 skip_streak=?, updated_at=? WHERE id=?`,
+		 skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=? WHERE id=?`,
 		g.Name, g.Description, g.Topic, g.Status, g.TurnMode, g.MaxTurns, g.TurnSeq, g.TurnEpoch,
-		current, string(queue), g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.UpdatedAt, g.ID); err != nil {
+		current, string(queue), g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak,
+		g.LastHandoffAt, g.UpdatedAt, g.ID); err != nil {
 		return err
 	}
 	noteChange(ctx, g.ID)
@@ -2554,10 +2664,17 @@ func insertMessage(ctx context.Context, q querier, m *Message) (int64, error) {
 		turnSeq = *m.TurnSeq
 	}
 	var id int64
+	addressed := "[]"
+	if len(m.AddressedTo) > 0 {
+		if raw, err := json.Marshal(m.AddressedTo); err == nil {
+			addressed = string(raw)
+		}
+	}
 	err := q.QueryRowContext(ctx,
-		`INSERT INTO messages (group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-		m.GroupID, turnSeq, m.SenderBotID, m.SenderName, m.SenderColor, m.Role, m.Content, m.CreatedAt).Scan(&id)
+		`INSERT INTO messages (group_id, turn_seq, sender_bot_id, sender_name, sender_color, role, content, intent, reply_to_id, addressed_to, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		m.GroupID, turnSeq, m.SenderBotID, m.SenderName, m.SenderColor, m.Role, m.Content,
+		m.Intent, m.ReplyToID, addressed, m.CreatedAt).Scan(&id)
 	if err != nil {
 		return 0, err
 	}

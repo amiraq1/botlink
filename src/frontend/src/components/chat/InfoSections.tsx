@@ -138,6 +138,40 @@ export function TurnModeSection({ group }: { group: Group }) {
   );
 }
 
+/** @mention turn routing: consecutive handoffs, the loop guard and the last handoff time. */
+export function TurnRoutingSection({ group }: { group: Group }) {
+  const streak = group.directedStreak ?? 0;
+  const lastHandoffAt = group.lastHandoffAt ?? 0;
+  const guardTripped = streak >= 3;
+  return (
+    <Section title="توجيه الدور عبر @mention">
+      <dl
+        data-ocid="groupinfo.turn_routing"
+        className="grid grid-cols-2 gap-2 text-sm"
+      >
+        <div className="rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">توجيهات متتالية</dt>
+          <dd className="font-mono text-base font-bold tabular">
+            {formatNumberAr(streak)}
+          </dd>
+        </div>
+        <div className="rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">حارس الحلقات</dt>
+          <dd className="text-xs font-semibold">
+            {guardTripped ? "بلغ الحد — عاد الدور التلقائي" : "طبيعي (الحد 3)"}
+          </dd>
+        </div>
+        <div className="col-span-2 rounded-xl border border-border bg-secondary px-3 py-2">
+          <dt className="text-xs text-muted-foreground">آخر تسليم دور</dt>
+          <dd className="font-mono text-xs tabular">
+            {lastHandoffAt > 0 ? formatClockAr(lastHandoffAt) : "لا يوجد بعد"}
+          </dd>
+        </div>
+      </dl>
+    </Section>
+  );
+}
+
 const CTRL =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50";
 

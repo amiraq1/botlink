@@ -91,7 +91,7 @@ func (s *Store) processDueMockTx(ctx context.Context, conn sqlExecutor, groupID 
 			if err := recordMemberSuccessTx(ctx, conn, groupID, speaker.BotID, g.TurnStartedAt, nowMs); err != nil {
 				return err
 			}
-			if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, "", nowMs); err != nil {
+			if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, "", replyEnvelope{}, nowMs); err != nil {
 				return err
 			}
 		}
@@ -130,7 +130,7 @@ func (s *Store) processDueMockTx(ctx context.Context, conn sqlExecutor, groupID 
 	if err != nil {
 		return err
 	}
-	if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, content, nowMs); err != nil {
+	if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, speaker.BotID, content, replyEnvelope{}, nowMs); err != nil {
 		return err
 	}
 	return s.saveGroup(ctx, conn, g)
