@@ -163,9 +163,10 @@ type Group struct {
 	LastHandoffAt  int64 `json:"lastHandoffAt"`
 	// BudgetMicros is the optional cost ceiling of one run. Zero means the
 	// group is not limited, so existing groups keep working unchanged.
-	BudgetMicros int64 `json:"budgetMicros,omitempty"`
-	CreatedAt    int64 `json:"createdAt"`
-	UpdatedAt    int64 `json:"updatedAt"`
+	BudgetMicros int64  `json:"budgetMicros,omitempty"`
+	PolicyID     *int64 `json:"policyId,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
 
 	// endReason / endNote are transaction-local hints for the run ledger.
 	// They are never persisted on the group row and never leave the process.
@@ -376,9 +377,10 @@ type GroupSummary struct {
 	// LastEndReason is the explicit end reason of the newest run, if any.
 	LastEndReason string `json:"endReason,omitempty"`
 	// BudgetMicros is the optional per-run cost ceiling (0 = unlimited).
-	BudgetMicros int64 `json:"budgetMicros,omitempty"`
-	CreatedAt    int64 `json:"createdAt"`
-	UpdatedAt    int64 `json:"updatedAt"`
+	BudgetMicros int64  `json:"budgetMicros,omitempty"`
+	PolicyID     *int64 `json:"policyId,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
 }
 
 type GroupSkill struct {
@@ -458,6 +460,7 @@ type CreateGroupInput struct {
 	// BudgetMicros is the optional per-run cost ceiling in micro-USD
 	// (1,000,000 micros = 1 USD). Zero (or nil) means no ceiling.
 	BudgetMicros *int64        `json:"budgetMicros,omitempty"`
+	PolicyID     *int64        `json:"policyId,omitempty"`
 	Members      []MemberInput `json:"members"`
 }
 
@@ -550,7 +553,7 @@ func (s *Store) writeExec() sqlExecutor {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 17
+const CurrentSchemaVersion = 18
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1655,6 +1658,38 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_run_seq ON turns(run_id, seq);
 				return err
 			},
 		},
+		{
+			version: 18,
+			name:    "018_policies_and_verdict",
+			apply: func(ctx context.Context, conn sqlExecutor) error {
+				if _, err := ensureConnColumn(ctx, conn, "groups", "policy_id",
+					"INTEGER"); err != nil {
+					return err
+				}
+				if _, err := ensureConnColumn(ctx, conn, "runs", "policy_id",
+					"INTEGER"); err != nil {
+					return err
+				}
+				if _, err := ensureConnColumn(ctx, conn, "runs", "verdict_json",
+					"TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS policies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'rules',
+  speaker_strategy TEXT NOT NULL DEFAULT 'rules',
+  max_rounds INTEGER NOT NULL DEFAULT 20,
+  budget_micros INTEGER NOT NULL DEFAULT 0,
+  end_rules_json TEXT NOT NULL DEFAULT '',
+  judge_rubric_json TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -2240,12 +2275,17 @@ func scanGroup(row *sql.Row) (*Group, error) {
 	var g Group
 	var current sql.NullString
 	var queue string
+	var policyID sql.NullInt64
 	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.SharedContext, &g.Status, &g.TurnMode,
 		&g.MaxTurns, &g.TurnSeq, &g.TurnEpoch, &current, &queue, &g.MockDelaySec,
 		&g.TurnStartedAt, &g.SkipStreak, &g.DirectedStreak, &g.LastHandoffAt,
-		&g.CreatedAt, &g.UpdatedAt, &g.BudgetMicros)
+		&g.CreatedAt, &g.UpdatedAt, &g.BudgetMicros, &policyID)
 	if err != nil {
 		return nil, err
+	}
+	if policyID.Valid {
+		v := policyID.Int64
+		g.PolicyID = &v
 	}
 	if current.Valid {
 		g.CurrentTurnBotID = &current.String
@@ -2262,7 +2302,7 @@ func scanGroup(row *sql.Row) (*Group, error) {
 
 const groupCols = `id, name, description, topic, shared_context, status, turn_mode, max_turns, turn_seq, turn_epoch,
 	current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
-	created_at, updated_at, budget_micros`
+	created_at, updated_at, budget_micros, policy_id`
 
 func loadGroupSkills(ctx context.Context, q querier, groupID int64) ([]GroupSkill, error) {
 	rows, err := q.QueryContext(ctx,
@@ -2731,10 +2771,10 @@ func (s *Store) saveGroup(ctx context.Context, q querier, g *Group) error {
 	if _, err := ex.ExecContext(ctx,
 		`UPDATE groups SET name=?, description=?, topic=?, status=?, turn_mode=?, max_turns=?,
 		 turn_seq=?, turn_epoch=?, current_turn_bot_id=?, turn_queue=?, mock_delay_sec=?, turn_started_at=?,
-		 		skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=?, budget_micros=? WHERE id=?`,
+		 		skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=?, budget_micros=?, policy_id=? WHERE id=?`,
 		g.Name, g.Description, g.Topic, g.Status, g.TurnMode, g.MaxTurns, g.TurnSeq, g.TurnEpoch,
 		current, string(queue), g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak,
-		g.LastHandoffAt, g.UpdatedAt, g.BudgetMicros, g.ID); err != nil {
+		g.LastHandoffAt, g.UpdatedAt, g.BudgetMicros, g.PolicyID, g.ID); err != nil {
 		return err
 	}
 	// Keep the run ledger atomic with the group row it describes.

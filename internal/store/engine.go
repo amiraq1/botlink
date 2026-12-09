@@ -753,10 +753,10 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		}
 		err = conn.QueryRowContext(ctx,
 			`INSERT INTO groups (name, description, topic, status, turn_mode, max_turns, turn_seq, turn_epoch,
-			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at, budget_micros)
-			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at, budget_micros, policy_id)
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 			name, desc, capText(trimText(Sanitize(in.Topic)), 500), status, in.TurnMode, maxTurns,
-			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs, budget).Scan(&id)
+			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs, budget, in.PolicyID).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -785,7 +785,7 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		        (SELECT COUNT(*) FROM messages AS msg WHERE msg.group_id = g.id) AS message_count,
 		        COALESCE((SELECT r.end_reason FROM runs AS r WHERE r.group_id = g.id
 		          ORDER BY r.id DESC LIMIT 1), '') AS last_end_reason,
-		        g.budget_micros
+		        g.budget_micros, g.policy_id
 		 FROM groups g
 		 LEFT JOIN bot_members m ON m.group_id = g.id
 		 GROUP BY g.id
@@ -799,7 +799,7 @@ func (s *Store) ListGroups(ctx context.Context, nowMs int64) ([]GroupSummary, er
 		var g GroupSummary
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.Status, &g.TurnMode,
 			&g.TurnSeq, &g.MaxTurns, &g.CreatedAt, &g.UpdatedAt,
-			&g.MemberCount, &g.OnlineCount, &g.MessageCount, &g.LastEndReason, &g.BudgetMicros); err != nil {
+			&g.MemberCount, &g.OnlineCount, &g.MessageCount, &g.LastEndReason, &g.BudgetMicros, &g.PolicyID); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -2338,6 +2338,18 @@ func (s *Store) SubmitBotReplyWithEnvelope(ctx context.Context, token string, in
 		stopped, err := s.applyBudgetStopTx(ctx, conn, g, runCost, nowMs)
 		if err != nil {
 			return err
+		}
+		isPass := intent == "pass" || strings.EqualFold(strings.TrimSpace(content), "PASS")
+		if !stopped && !isPass {
+			if runID, _ := activeRunIDTx(ctx, conn, g.ID); runID > 0 {
+				var cnt int64
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT repetition_score FROM turns WHERE run_id = ? ORDER BY seq DESC LIMIT 3) t WHERE repetition_score >= 0.8`, runID).Scan(&cnt)
+				if cnt >= 3 {
+					g.endReason = EndReasonNoProgress
+					g.endNote = "repeated content"
+					stopped = true
+				}
+			}
 		}
 		if !stopped {
 			if err := advanceGroupAfterBotReplyTx(ctx, conn, g, ms, m.BotID, content,

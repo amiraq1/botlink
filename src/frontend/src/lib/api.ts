@@ -69,6 +69,8 @@ export interface Group {
   lastHandoffAt?: Timestamp;
   /** Optional per-run cost ceiling in micro-USD (0 = unlimited). */
   budgetMicros?: number;
+  policyId?: number;
+  verdictJson?: string;
   turnMode: TurnMode;
   topic: string;
   sharedContext?: string;
@@ -156,6 +158,8 @@ export interface GroupSummary {
   maxTurns: number;
   endReason?: string;
   budgetMicros?: number;
+  policyId?: number;
+  verdictJson?: string;
 }
 
 export interface MemberInput {
@@ -175,6 +179,7 @@ export interface CreateGroupInput {
   description: string;
   maxTurns: number;
   budgetMicros?: number;
+  policyId?: number;
 }
 
 export interface MemberView {
@@ -409,6 +414,7 @@ export interface RunRow {
   status: string;
   endReason?: string;
   endNote?: string;
+  verdictJson?: string;
   tokensTotal?: number;
   costMicros?: number;
   budgetMicros?: number;
@@ -446,6 +452,34 @@ export async function listRunTurns(
   limit = 500,
 ): Promise<TurnRow[]> {
   return request<TurnRow[]>(`/api/admin/runs/${runId}/turns?limit=${limit}`);
+}
+
+export interface PolicyRow {
+  id: number;
+  name: string;
+  mode: string;
+  speakerStrategy: string;
+  maxRounds: number;
+  budgetMicros?: number;
+  endRulesJson?: string;
+  judgeRubricJson?: string;
+  createdAt: number;
+}
+
+export async function listPolicies(): Promise<PolicyRow[]> {
+  return request<PolicyRow[]>("/api/admin/policies");
+}
+
+export async function createPolicy(input: Partial<PolicyRow>): Promise<number> {
+  const res = await post<{ id: number }>("/api/admin/policies", input);
+  return res.id;
+}
+
+export async function setGroupPolicy(
+  id: GroupId,
+  policyId: number,
+): Promise<void> {
+  await post(`/api/admin/groups/${id}/policy`, { policyId });
 }
 
 export async function setGroupBudget(

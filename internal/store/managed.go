@@ -1690,6 +1690,18 @@ func (s *Store) SubmitManagedAgentReply(ctx context.Context, runID, expectedTurn
 		if err != nil {
 			return err
 		}
+		isPass := strings.EqualFold(strings.TrimSpace(content), "PASS")
+		if !stopped && !isPass {
+			if runID, _ := activeRunIDTx(ctx, conn, g.ID); runID > 0 {
+				var cnt int64
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT repetition_score FROM turns WHERE run_id = ? ORDER BY seq DESC LIMIT 3) t WHERE repetition_score >= 0.8`, runID).Scan(&cnt)
+				if cnt >= 3 {
+					g.endReason = EndReasonNoProgress
+					g.endNote = "repeated content"
+					stopped = true
+				}
+			}
+		}
 		if stopped {
 			if err := s.saveGroup(ctx, conn, g); err != nil {
 				return err

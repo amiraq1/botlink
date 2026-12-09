@@ -1023,3 +1023,50 @@ export function RunSummarySection({ group }: { group: Group }) {
     </Section>
   );
 }
+
+export function VerdictSection({ group }: { group: Group }) {
+  const { data: runs } = useQuery<RunRow[]>({
+    queryKey: ["runs", group.id],
+    queryFn: () => listGroupRuns(group.id, 10),
+    staleTime: 10_000,
+  });
+  const latest = (runs ?? []).find((r) => r.verdictJson);
+  let verdict: {
+    summary?: string;
+    decision?: string;
+    actionItems?: string[];
+    confidence?: number;
+  } | null = null;
+  if (latest?.verdictJson) {
+    try {
+      verdict = JSON.parse(latest.verdictJson);
+    } catch {
+      verdict = null;
+    }
+  }
+  if (!verdict) return null;
+  return (
+    <Section title="الخلاصة وبنود العمل">
+      <div data-ocid="groupinfo.verdict" className="space-y-2 text-sm">
+        {verdict.summary ? (
+          <p className="text-foreground">{verdict.summary}</p>
+        ) : null}
+        {verdict.decision ? (
+          <p className="text-xs text-muted-foreground">
+            الحكم: {verdict.decision}
+            {typeof verdict.confidence === "number"
+              ? ` (${Math.round(verdict.confidence * 100)}%)`
+              : ""}
+          </p>
+        ) : null}
+        {verdict.actionItems && verdict.actionItems.length > 0 ? (
+          <ul className="list-disc ps-5 text-xs text-muted-foreground">
+            {verdict.actionItems.map((a, i) => (
+              <li key={`${i}-${a}`}>{a}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </Section>
+  );
+}
