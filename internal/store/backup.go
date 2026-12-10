@@ -100,8 +100,11 @@ type backupGroupRow struct {
 	DirectedStreak   int64   `json:"directedStreak,omitempty"`
 	LastHandoffAt    int64   `json:"lastHandoffAt,omitempty"`
 	BudgetMicros     int64   `json:"budgetMicros,omitempty"`
-	CreatedAt        int64   `json:"createdAt"`
-	UpdatedAt        int64   `json:"updatedAt"`
+	// TemplateSlug is additive: archives written before v20 simply omit it and
+	// restore as a template-less group.
+	TemplateSlug string `json:"templateSlug,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
 }
 
 type backupMemberRow struct {
@@ -453,7 +456,7 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		       max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
 		       mock_delay_sec, turn_started_at, skip_streak,
 		       COALESCE(directed_streak, 0), COALESCE(last_handoff_at, 0),
-		       created_at, updated_at, COALESCE(budget_micros, 0)
+		       created_at, updated_at, COALESCE(budget_micros, 0), COALESCE(template_slug, '')
 		FROM groups ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -464,7 +467,8 @@ func (s *Store) ExportBackup(ctx context.Context, passphrase string, nowMs int64
 		if err := gRows.Scan(&r.ID, &r.Name, &r.Description, &r.Topic, &r.SharedContext,
 			&r.Status, &r.TurnMode, &r.MaxTurns, &r.TurnSeq, &r.TurnEpoch,
 			&cur, &r.TurnQueueJSON, &r.MockDelaySec, &r.TurnStartedAt, &r.SkipStreak,
-			&r.DirectedStreak, &r.LastHandoffAt, &r.CreatedAt, &r.UpdatedAt, &r.BudgetMicros); err != nil {
+			&r.DirectedStreak, &r.LastHandoffAt, &r.CreatedAt, &r.UpdatedAt, &r.BudgetMicros,
+			&r.TemplateSlug); err != nil {
 			gRows.Close()
 			return nil, err
 		}
@@ -996,12 +1000,12 @@ func (s *Store) RestoreBackup(ctx context.Context, envelope []byte, passphrase s
 				  (id, name, description, topic, shared_context, status, turn_mode,
 				   max_turns, turn_seq, turn_epoch, current_turn_bot_id, turn_queue,
 				   mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
-				   created_at, updated_at, budget_micros)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				   created_at, updated_at, budget_micros, template_slug)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				g.ID, g.Name, g.Description, g.Topic, g.SharedContext, g.Status, g.TurnMode,
 				g.MaxTurns, g.TurnSeq, g.TurnEpoch, g.CurrentTurnBotID, tq,
 				g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak, g.LastHandoffAt,
-				g.CreatedAt, g.UpdatedAt, g.BudgetMicros); err != nil {
+				g.CreatedAt, g.UpdatedAt, g.BudgetMicros, nullStringOrNil(g.TemplateSlug)); err != nil {
 				return err
 			}
 			noteChange(ctx, g.ID)

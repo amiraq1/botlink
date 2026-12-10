@@ -16,6 +16,10 @@ export interface BotDraft {
   rolePrompt: string;
   accentColor: string;
   isMock: boolean;
+  /** Built-in persona this row comes from (template mode only). */
+  personaSlug?: string;
+  /** "bot" (default) or "human" for a leader seat. */
+  memberType?: "bot" | "human";
 }
 
 const PRESET: ReadonlyArray<Omit<BotDraft, "key" | "accentColor">> = [
@@ -64,5 +68,6 @@ export function blankBot(existing: BotDraft[]): BotDraft {
     rolePrompt: "",
     accentColor: paletteColor(index),
     isMock: false,
+    memberType: "bot",
   };
 }

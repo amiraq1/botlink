@@ -1,12 +1,21 @@
 import { Button } from "@/components/ui/button";
-import { useCreateGroup } from "@/hooks/useAdminQueries";
-import { type GroupId, TurnMode } from "@/lib/api";
+import {
+  useCreateGroup,
+  useCreateGroupFromTemplate,
+  useTemplates,
+} from "@/hooks/useAdminQueries";
+import { type GroupId, type GroupTemplate, TurnMode } from "@/lib/api";
 import {
   formatNumberAr,
   numberToBigint,
   turnModeHintAr,
   turnModeLabelAr,
 } from "@/lib/convert";
+import {
+  type TemplateFilter,
+  humanMemberDraft,
+  templateToBots,
+} from "@/lib/templates";
 import { cn } from "@/lib/utils";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -21,12 +30,15 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import BotsBuilder from "./BotsBuilder";
+import TemplatePicker from "./TemplatePicker";
 import {
+  type BotDraft,
   DEFAULT_GROUP_DESCRIPTION,
   DEFAULT_GROUP_NAME,
   DEFAULT_MAX_TURNS,
   MAX_BOTS,
   MIN_BOTS,
+  nextBotKey,
   presetBots,
 } from "./botDraft";
 
@@ -68,11 +80,28 @@ function SectionHeading({
   );
 }
 
+type CreateMode = "custom" | "template";
+
+const CREATE_MODES: ReadonlyArray<{
+  id: CreateMode;
+  label: string;
+  hint: string;
+}> = [
+  { id: "template", label: "ابدأ من قالب", hint: "إعدادات وأدوار جاهزة" },
+  { id: "custom", label: "مجموعة مخصصة", hint: "اضبط كل شيء يدوياً" },
+];
+
 export default function CreateGroupCard() {
   const uid = useId();
   const navigate = useNavigate();
   const createGroup = useCreateGroup();
+  const createFromTemplate = useCreateGroupFromTemplate();
+  const templatesQuery = useTemplates();
+  const templates = templatesQuery.data ?? [];
 
+  const [mode, setMode] = useState<CreateMode>("template");
+  const [templateFilter, setTemplateFilter] = useState<TemplateFilter>("all");
+  const [templateSlug, setTemplateSlug] = useState<string | null>(null);
   const [name, setName] = useState(DEFAULT_GROUP_NAME);
   const [description, setDescription] = useState(DEFAULT_GROUP_DESCRIPTION);
   const [topic, setTopic] = useState("");
@@ -81,6 +110,11 @@ export default function CreateGroupCard() {
   const [budgetUsd, setBudgetUsd] = useState("");
   const [policyId, setPolicyId] = useState("");
   const [bots, setBots] = useState(presetBots);
+
+  const selectedTemplate: GroupTemplate | null =
+    templates.find((tpl) => tpl.slug === templateSlug) ?? null;
+  const templateMode = mode === "template";
+  const missingTemplate = templateMode && selectedTemplate === null;
 
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<{
@@ -118,24 +152,65 @@ export default function CreateGroupCard() {
   const botsNameMissing = bots.some((b) => b.name.trim() === "");
   const botsCountInvalid = bots.length < MIN_BOTS || bots.length > MAX_BOTS;
 
+  const applyTemplate = (slug: string) => {
+    const tpl = templates.find((item) => item.slug === slug);
+    if (!tpl) return;
+    setTemplateSlug(slug);
+    setName(tpl.name);
+    setTopic(tpl.starterPrompt);
+    setDescription(tpl.description);
+    setTurnMode(tpl.turnMode);
+    setMaxTurns(String(tpl.policyPreset.maxRounds));
+    setPolicyId("");
+    setBots(templateToBots(tpl));
+  };
+
+  const switchMode = (next: CreateMode) => {
+    setMode(next);
+    setSubmitted(false);
+    submittingRef.current = false;
+    if (next === "custom") {
+      setTemplateSlug(null);
+      setName(DEFAULT_GROUP_NAME);
+      setTopic("");
+      setDescription(DEFAULT_GROUP_DESCRIPTION);
+      setMaxTurns(String(DEFAULT_MAX_TURNS));
+      setBots(presetBots());
+    } else if (templateSlug) {
+      applyTemplate(templateSlug);
+    }
+  };
+
+  const addHumanMember = () => {
+    if (bots.length >= MAX_BOTS) return;
+    setBots([...bots, humanMemberDraft(bots, nextBotKey())]);
+  };
+
   const showNameError = (submitted || touched.name) && nameErrorRaw !== null;
   const showTurnsError =
     (submitted || touched.maxTurns) && maxTurnsErrorRaw !== null;
   const formSummaryError =
     submitted &&
-    (nameErrorRaw || maxTurnsErrorRaw || botsNameMissing || botsCountInvalid)
+    (nameErrorRaw ||
+      maxTurnsErrorRaw ||
+      botsNameMissing ||
+      botsCountInvalid ||
+      missingTemplate)
       ? (nameErrorRaw ??
         maxTurnsErrorRaw ??
-        (botsCountInvalid
-          ? `يجب أن تضم المجموعة من ${formatNumberAr(MIN_BOTS)} إلى ${formatNumberAr(MAX_BOTS)} بوتات.`
-          : "لكل بوت اسم، أكمل الأسماء الفارغة أو احذف الصفوف."))
-      : createGroup.isError
+        (missingTemplate
+          ? "اختر قالباً للمتابعة، أو بدّل إلى مجموعة مخصصة."
+          : botsCountInvalid
+            ? `يجب أن تضم المجموعة من ${formatNumberAr(MIN_BOTS)} إلى ${formatNumberAr(MAX_BOTS)} بوتات.`
+            : "لكل بوت اسم، أكمل الأسماء الفارغة أو احذف الصفوف."))
+      : createGroup.isError || createFromTemplate.isError
         ? "تعذر إنشاء المجموعة. تحقق من الاتصال وحاول مرة أخرى."
         : null;
 
   const nameErrorId = `${uid}-name-error`;
   const turnsErrorId = `${uid}-turns-error`;
-  const isBusy = createGroup.isPending || createdId !== null;
+  const isPending = createGroup.isPending || createFromTemplate.isPending;
+  const isBusy = isPending || createdId !== null;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -153,6 +228,57 @@ export default function CreateGroupCard() {
     if (botsCountInvalid || botsNameMissing) {
       return;
     }
+    if (missingTemplate || (templateMode && selectedTemplate === null)) {
+      return;
+    }
+
+    const members = bots.map((bot: BotDraft) => ({
+      name: bot.name.trim(),
+      roleTitle: bot.roleTitle.trim(),
+      rolePrompt: bot.rolePrompt.trim(),
+      accentColor: bot.accentColor,
+      isMock: bot.isMock,
+      memberType: bot.memberType ?? "bot",
+    }));
+    const budgetMicros =
+      budgetUsd.trim() === ""
+        ? undefined
+        : Math.round(Number(budgetUsd) * 1_000_000);
+
+    if (templateMode && selectedTemplate) {
+      submittingRef.current = true;
+      createFromTemplate.mutate(
+        {
+          template_slug: selectedTemplate.slug,
+          name: name.trim(),
+          topic: topic.trim(),
+          description: description.trim(),
+          budgetMicros,
+          members: bots.map((bot: BotDraft) => ({
+            name: bot.name.trim(),
+            roleTitle: bot.roleTitle.trim(),
+            rolePrompt: bot.rolePrompt.trim(),
+            accentColor: bot.accentColor,
+            isMock: bot.isMock,
+            personaSlug: bot.personaSlug,
+            memberType: bot.memberType ?? "bot",
+          })),
+          policyOverride:
+            parsedTurns !== selectedTemplate.policyPreset.maxRounds
+              ? { maxRounds: parsedTurns }
+              : undefined,
+        },
+        {
+          onSuccess: (id) => {
+            setCreatedId(id);
+          },
+          onError: () => {
+            submittingRef.current = false;
+          },
+        },
+      );
+      return;
+    }
 
     submittingRef.current = true;
     createGroup.mutate(
@@ -162,18 +288,9 @@ export default function CreateGroupCard() {
         topic: topic.trim(),
         turnMode,
         maxTurns: numberToBigint(parsedTurns),
-        budgetMicros:
-          budgetUsd.trim() === ""
-            ? undefined
-            : Math.round(Number(budgetUsd) * 1_000_000),
+        budgetMicros,
         policyId: policyId.trim() === "" ? undefined : Number(policyId),
-        members: bots.map((b) => ({
-          name: b.name.trim(),
-          roleTitle: b.roleTitle.trim(),
-          rolePrompt: b.rolePrompt.trim(),
-          accentColor: b.accentColor,
-          isMock: b.isMock,
-        })),
+        members,
       },
       {
         onSuccess: (id) => {
@@ -208,10 +325,64 @@ export default function CreateGroupCard() {
         </span>
       </header>
 
-      <div className="flex flex-col gap-5 p-5">
+      <div className="flex min-w-0 flex-col gap-5 p-5">
+        <fieldset className="min-w-0 space-y-2">
+          <legend className="sr-only">طريقة البدء</legend>
+          <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+            {CREATE_MODES.map((item) => {
+              const active = mode === item.id;
+              return (
+                <label
+                  key={item.id}
+                  data-ocid={`groups.mode.${item.id}`}
+                  className={cn(
+                    "flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border p-3 transition-[border-color,background-color] duration-fast",
+                    active
+                      ? "border-primary/60 bg-primary/10"
+                      : "border-border bg-surface/50 hover:border-border-strong hover:bg-secondary",
+                  )}
+                >
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold text-foreground">
+                      {item.label}
+                    </span>
+                    <span className="block text-2xs text-muted-foreground">
+                      {item.hint}
+                    </span>
+                  </span>
+                  <input
+                    type="radio"
+                    name={`${uid}-mode`}
+                    value={item.id}
+                    checked={active}
+                    onChange={() => switchMode(item.id)}
+                    className="size-6 shrink-0 accent-[oklch(var(--primary))]"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        {templateMode ? (
+          <TemplatePicker
+            templates={templates}
+            loading={templatesQuery.isLoading}
+            error={templatesQuery.isError}
+            filter={templateFilter}
+            onFilterChange={setTemplateFilter}
+            selectedSlug={templateSlug}
+            onSelect={applyTemplate}
+            onAddHuman={addHumanMember}
+            canAddHuman={bots.length < MAX_BOTS}
+          />
+        ) : null}
+
+        <div className="h-px bg-border-subtle" />
+
         <div className="space-y-3">
           <SectionHeading
-            step={1}
+            step={templateMode ? 2 : 1}
             title="تفاصيل المجموعة"
             hint="اسم واضح وموضوع قصير يساعد البوتات على البقاء في السياق."
           />
@@ -290,7 +461,7 @@ export default function CreateGroupCard() {
 
         <div className="h-px bg-border-subtle" />
 
-        <fieldset className="space-y-3">
+        <fieldset className={templateMode ? "hidden" : "space-y-3"}>
           <legend className="sr-only">نمط الأدوار</legend>
           <SectionHeading
             step={2}
@@ -298,8 +469,9 @@ export default function CreateGroupCard() {
             hint="اختر كيف يتناوب البوتات على الكتابة."
           />
           <div className="grid gap-2 sm:grid-cols-2">
-            {TURN_MODES.map(({ mode, icon: Icon }) => {
-              const selected = turnMode === mode;
+            {TURN_MODES.map(({ mode: turnModeOption, icon: Icon }) => {
+              const selected = turnMode === turnModeOption;
+              const mode = turnModeOption;
               return (
                 <label
                   key={mode}
@@ -402,7 +574,7 @@ export default function CreateGroupCard() {
               ٠ = بدون سقف. يتوقف التشغيل تلقائياً عند بلوغ السقف.
             </p>
           </div>
-          <div className="space-y-1.5">
+          <div className={templateMode ? "hidden" : "space-y-1.5"}>
             <label
               htmlFor={`${uid}-policy`}
               className="block text-xs font-semibold text-foreground-secondary"
@@ -484,18 +656,18 @@ export default function CreateGroupCard() {
           type="submit"
           size="lg"
           data-ocid="groups.submit_button"
-          loading={createGroup.isPending}
-          disabled={isBusy}
+          loading={isPending}
+          disabled={isBusy || (templateMode && selectedTemplate === null)}
           className="w-full"
         >
-          {createGroup.isPending ? (
+          {isPending ? (
             <span data-ocid="groups.create_loading_state">جارٍ الإنشاء…</span>
           ) : createdId !== null ? (
             <span>تم الإنشاء</span>
           ) : (
             <>
               <Plus aria-hidden="true" className="size-4" />
-              إنشاء المجموعة
+              {templateMode ? "إنشاء من القالب" : "إنشاء المجموعة"}
             </>
           )}
         </Button>
