@@ -187,6 +187,8 @@ type Member struct {
 	// managed agents do not count as automatically online for turn routing.
 	IsManaged           bool    `json:"isManaged"`
 	ManagedEnabled      bool    `json:"-"`
+	PersonaID           *int64  `json:"personaId,omitempty"`
+	MemberType          string  `json:"memberType,omitempty"`
 	AgentToken          string  `json:"agentToken"`
 	TokenHash           string  `json:"-"`
 	TokenEnc            string  `json:"-"`
@@ -448,6 +450,8 @@ type MemberInput struct {
 	RolePrompt  string `json:"rolePrompt"`
 	AccentColor string `json:"accentColor"`
 	IsMock      bool   `json:"isMock"`
+	PersonaID   *int64 `json:"personaId,omitempty"`
+	MemberType  string `json:"memberType,omitempty"`
 }
 
 type CreateGroupInput struct {
@@ -553,7 +557,7 @@ func (s *Store) writeExec() sqlExecutor {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 18
+const CurrentSchemaVersion = 19
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1690,6 +1694,35 @@ CREATE TABLE IF NOT EXISTS policies (
 				return err
 			},
 		},
+		{
+			version: 19,
+			name:    "019_personas_and_human_member",
+			apply: func(ctx context.Context, conn sqlExecutor) error {
+				if _, err := ensureConnColumn(ctx, conn, "bot_members", "persona_id",
+					"INTEGER"); err != nil {
+					return err
+				}
+				if _, err := ensureConnColumn(ctx, conn, "bot_members", "member_type",
+					"TEXT NOT NULL DEFAULT 'bot'"); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS personas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  stance TEXT NOT NULL DEFAULT '',
+  style TEXT NOT NULL DEFAULT '',
+  constraints TEXT NOT NULL DEFAULT '',
+  examples_json TEXT NOT NULL DEFAULT '[]',
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+`)
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -2244,6 +2277,10 @@ func buildMember(groupID int64, num int, in MemberInput, token string) Member {
 	if !isHexColor(color) {
 		color = palette[(num+9)%10]
 	}
+	mt := in.MemberType
+	if mt == "" {
+		mt = "bot"
+	}
 	return Member{
 		GroupID:     groupID,
 		BotID:       "bot_" + strconv.Itoa(num),
@@ -2254,6 +2291,8 @@ func buildMember(groupID int64, num int, in MemberInput, token string) Member {
 		IsMock:      in.IsMock,
 		AgentToken:  token,
 		LastSeenAt:  0,
+		PersonaID:   in.PersonaID,
+		MemberType:  mt,
 	}
 }
 
@@ -2371,7 +2410,8 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 		        b.skip_count, b.last_activity_at, b.latency_samples,
 		        b.cooldown_until, b.cooldown_reason,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
-		        COALESCE(ma.enabled, 0)
+		        COALESCE(ma.enabled, 0),
+		        b.persona_id, COALESCE(b.member_type, 'bot')
 		 FROM bot_members b
 		 LEFT JOIN managed_agents ma ON ma.group_id = b.group_id AND ma.bot_id = b.bot_id
 		 WHERE b.group_id = ?`, groupID)
@@ -2390,7 +2430,8 @@ func loadMembers(ctx context.Context, q querier, groupID int64, key []byte) ([]M
 			&isMock, &m.TokenHash, &m.TokenEnc, &m.LastSeenAt,
 			&m.ConsecutiveFailures, &m.LastLatencyMs, &m.AvgLatencyMs, &m.ResponseCount,
 			&m.SkipCount, &m.LastActivityAt, &latencySamplesRaw,
-			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled); err != nil {
+			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled,
+			&m.PersonaID, &m.MemberType); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
@@ -2424,7 +2465,8 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 		        b.skip_count, b.last_activity_at, b.latency_samples,
 		        b.cooldown_until, b.cooldown_reason,
 		        CASE WHEN ma.id IS NULL THEN 0 ELSE 1 END,
-		        COALESCE(ma.enabled, 0)
+		        COALESCE(ma.enabled, 0),
+		        b.persona_id, COALESCE(b.member_type, 'bot')
 		 FROM bot_members b
 		 LEFT JOIN managed_agents ma ON ma.group_id = b.group_id AND ma.bot_id = b.bot_id
 		 WHERE b.group_id = ?`, groupID)
@@ -2443,7 +2485,8 @@ func loadMembersLite(ctx context.Context, q querier, groupID int64) ([]Member, e
 			&isMock, &m.LastSeenAt,
 			&m.ConsecutiveFailures, &m.LastLatencyMs, &m.AvgLatencyMs, &m.ResponseCount,
 			&m.SkipCount, &m.LastActivityAt, &latencySamplesRaw,
-			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled); err != nil {
+			&m.CooldownUntil, &m.CooldownReason, &isManaged, &managedEnabled,
+			&m.PersonaID, &m.MemberType); err != nil {
 			return nil, err
 		}
 		m.IsMock = isMock != 0
@@ -2832,10 +2875,14 @@ func insertMember(ctx context.Context, q querier, m *Member, plainToken string, 
 	m.TokenHash = h
 	m.TokenEnc = enc
 	m.AgentToken = plainToken
+	mt := m.MemberType
+	if mt == "" {
+		mt = "bot"
+	}
 	_, err = ex.ExecContext(ctx,
-		`INSERT INTO bot_members (group_id, bot_id, name, role_title, role_prompt, accent_color, is_mock, token_hash, token_enc, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.GroupID, m.BotID, m.Name, m.RoleTitle, m.RolePrompt, m.AccentColor, isMock, h, enc, m.LastSeenAt)
+		`INSERT INTO bot_members (group_id, bot_id, name, role_title, role_prompt, accent_color, is_mock, token_hash, token_enc, last_seen_at, persona_id, member_type)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.GroupID, m.BotID, m.Name, m.RoleTitle, m.RolePrompt, m.AccentColor, isMock, h, enc, m.LastSeenAt, m.PersonaID, mt)
 	return err
 }
 

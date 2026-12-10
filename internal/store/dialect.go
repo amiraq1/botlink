@@ -621,6 +621,32 @@ CREATE TABLE IF NOT EXISTS policies (
 `)
 			},
 		},
+		{
+			version: 19,
+			name:    "019_personas_and_human_member",
+			apply: func(ctx context.Context, tx *sql.Tx) error {
+				if err := pgEnsureColumn(ctx, tx, "bot_members", "persona_id", "BIGINT"); err != nil {
+					return err
+				}
+				if err := pgEnsureColumn(ctx, tx, "bot_members", "member_type", "TEXT NOT NULL DEFAULT 'bot'"); err != nil {
+					return err
+				}
+				return execAll(ctx, tx, `
+CREATE TABLE IF NOT EXISTS personas (
+  id BIGSERIAL PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  stance TEXT NOT NULL DEFAULT '',
+  style TEXT NOT NULL DEFAULT '',
+  constraints TEXT NOT NULL DEFAULT '',
+  examples_json TEXT NOT NULL DEFAULT '[]',
+  is_builtin BIGINT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL DEFAULT 0
+);
+`)
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -679,6 +705,7 @@ func resetPostgresSequencesTx(ctx context.Context, conn sqlExecutor) error {
 		"group_notes",
 		"runs",
 		"turns",
+		"personas",
 	}
 	for _, tbl := range tables {
 		if _, err := conn.ExecContext(ctx,
