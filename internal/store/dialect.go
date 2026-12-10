@@ -647,6 +647,14 @@ CREATE TABLE IF NOT EXISTS personas (
 `)
 			},
 		},
+		{
+			version: 20,
+			name:    "020_group_templates",
+			apply: func(ctx context.Context, tx *sql.Tx) error {
+				// Nullable on purpose: existing groups stay template-less.
+				return pgEnsureColumn(ctx, tx, "groups", "template_slug", "TEXT")
+			},
+		},
 	}
 
 	for _, m := range migrations {

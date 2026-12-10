@@ -685,7 +685,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 	if len(in.Members) < 2 || len(in.Members) > 10 {
 		return 0, wrapErr(ErrValidation, "A group needs between 2 and 10 members")
 	}
-	if in.TurnMode != "auto_round_robin" && in.TurnMode != "leader_round" && in.TurnMode != "review" && in.TurnMode != "parallel" {
+	if !validTemplateTurnMode(in.TurnMode) {
 		return 0, wrapErr(ErrValidation, "unknown turn mode")
 	}
 	tokens := make([]string, len(in.Members))
@@ -698,6 +698,25 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 	}
 	var groupID int64
 	err := s.immediateTx(ctx, func(ctx context.Context, conn sqlExecutor) error {
+		id, err := s.createGroupTx(ctx, conn, in, tokens, nowMs)
+		if err != nil {
+			return err
+		}
+		groupID = id
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return groupID, nil
+}
+
+// createGroupTx writes one group and its members on an existing transaction.
+// CreateGroup and CreateGroupFromTemplate share it, so a template creation
+// leaves no orphan policy or persona when it fails.
+func (s *Store) createGroupTx(ctx context.Context, conn sqlExecutor, in CreateGroupInput, tokens []string, nowMs int64) (int64, error) {
+	var groupID int64
+	{
 		name := capText(trimText(Sanitize(in.Name)), 80)
 		if name == "" {
 			name = DefaultGroupName
@@ -712,7 +731,7 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 		}
 		validatedTurns, err := validateMaxTurns(maxTurns)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		maxTurns = validatedTurns
 		mockDelay := DefaultMockDelaySec
@@ -749,29 +768,26 @@ func (s *Store) CreateGroup(ctx context.Context, in CreateGroupInput, nowMs int6
 			budget = *in.BudgetMicros
 		}
 		if budget < 0 {
-			return wrapErr(ErrValidation, "budgetMicros cannot be negative")
+			return 0, wrapErr(ErrValidation, "budgetMicros cannot be negative")
 		}
 		err = conn.QueryRowContext(ctx,
 			`INSERT INTO groups (name, description, topic, status, turn_mode, max_turns, turn_seq, turn_epoch,
-			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at, budget_micros, policy_id)
-			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			 current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, created_at, updated_at, budget_micros, policy_id, template_slug)
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 			name, desc, capText(trimText(Sanitize(in.Topic)), 500), status, in.TurnMode, maxTurns,
-			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs, budget, in.PolicyID).Scan(&id)
+			epoch, current, initialQueue, mockDelay, nowMs, nowMs, nowMs, budget, in.PolicyID,
+			nullStringOrNil(in.TemplateSlug)).Scan(&id)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		groupID = id
 		for i, mi := range in.Members {
 			m := buildMember(id, i+1, mi, tokens[i])
 			if err := insertMember(ctx, conn, &m, tokens[i], s.key()); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		noteChange(ctx, groupID)
-		return nil
-	})
-	if err != nil {
-		return 0, err
 	}
 	return groupID, nil
 }

@@ -26,17 +26,19 @@ type RoomExportEvent struct {
 	ReplyToID int64  `json:"replyToId,omitempty"`
 	// RunID, EndReason and EndNote describe the run ledger. They are additive
 	// and omitted when empty, so old consumers keep working.
-	RunID       int64         `json:"runId,omitempty"`
-	EndReason   string        `json:"endReason,omitempty"`
-	EndNote     string        `json:"endNote,omitempty"`
-	VerdictJSON string        `json:"verdictJson,omitempty"`
-	SummarySeq  *int64        `json:"summarySeq,omitempty"`
-	ToolName    string        `json:"toolName,omitempty"`
-	CallID      string        `json:"callId,omitempty"`
-	Arguments   string        `json:"arguments,omitempty"`
-	Result      string        `json:"result,omitempty"`
-	Error       string        `json:"error,omitempty"`
-	Usage       *UsageSummary `json:"usage,omitempty"`
+	RunID     int64  `json:"runId,omitempty"`
+	EndReason string `json:"endReason,omitempty"`
+	EndNote   string `json:"endNote,omitempty"`
+	// TemplateSlug records which built-in template created the group.
+	TemplateSlug string        `json:"templateSlug,omitempty"`
+	VerdictJSON  string        `json:"verdictJson,omitempty"`
+	SummarySeq   *int64        `json:"summarySeq,omitempty"`
+	ToolName     string        `json:"toolName,omitempty"`
+	CallID       string        `json:"callId,omitempty"`
+	Arguments    string        `json:"arguments,omitempty"`
+	Result       string        `json:"result,omitempty"`
+	Error        string        `json:"error,omitempty"`
+	Usage        *UsageSummary `json:"usage,omitempty"`
 }
 
 var (
@@ -145,11 +147,12 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 		order: 0,
 		seqID: 0,
 		ev: RoomExportEvent{
-			EventType: "group_status",
-			GroupID:   groupID,
-			Timestamp: g.CreatedAt,
-			Status:    "created",
-			Content:   RedactSecrets("المجموعة: "+g.Name+" · النمط: "+g.TurnMode, secrets),
+			EventType:    "group_status",
+			GroupID:      groupID,
+			Timestamp:    g.CreatedAt,
+			Status:       "created",
+			Content:      RedactSecrets("المجموعة: "+g.Name+" · النمط: "+g.TurnMode, secrets),
+			TemplateSlug: RedactSecrets(g.TemplateSlug, secrets),
 		},
 	})
 
@@ -403,12 +406,13 @@ func (s *Store) BuildRoomEventsJSONL(ctx context.Context, groupID int64, extraSe
 			order: 5,
 			seqID: g.UpdatedAt,
 			ev: RoomExportEvent{
-				EventType: "group_status",
-				GroupID:   groupID,
-				Timestamp: g.UpdatedAt,
-				TurnSeq:   &ts,
-				Status:    g.Status,
-				EndReason: g.endReason,
+				EventType:    "group_status",
+				GroupID:      groupID,
+				Timestamp:    g.UpdatedAt,
+				TurnSeq:      &ts,
+				Status:       g.Status,
+				EndReason:    g.endReason,
+				TemplateSlug: RedactSecrets(g.TemplateSlug, secrets),
 			},
 		})
 	}

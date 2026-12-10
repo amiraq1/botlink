@@ -410,6 +410,105 @@ export async function createGroup(input: CreateGroupInput): Promise<GroupId> {
   return res.id;
 }
 
+// ---------------------------------------------------------------------------
+// Built-in group templates (sprint 4)
+// ---------------------------------------------------------------------------
+
+export type TemplateLocale = "ar" | "en";
+
+export interface TemplatePersona {
+  slug: string;
+  name: string;
+  roleTitle: string;
+  stance: string;
+  style: string;
+  constraints: string;
+  examples: string[];
+}
+
+export interface TemplatePolicyPreset {
+  maxRounds: number;
+  speakerStrategy: TurnMode;
+  repetitionThreshold: number;
+  repetitionWindow: number;
+  judgeEnabled: boolean;
+  noProgressRounds: number;
+  stopRules: string[];
+  decisionField?: string;
+  judgeCriteria?: string[];
+}
+
+export interface GroupTemplate {
+  slug: string;
+  name: string;
+  locale: TemplateLocale;
+  category: string;
+  description: string;
+  turnMode: TurnMode;
+  policyPreset: TemplatePolicyPreset;
+  suggestedPersonas: TemplatePersona[];
+  starterPrompt: string;
+  minMembers: number;
+  maxMembers: number;
+}
+
+export interface TemplatePolicyOverride {
+  maxRounds?: number;
+  speakerStrategy?: TurnMode;
+  repetitionThreshold?: number;
+  judgeEnabled?: boolean;
+  noProgressRounds?: number;
+}
+
+export interface TemplateMemberAssignment {
+  name?: string;
+  roleTitle?: string;
+  rolePrompt?: string;
+  accentColor?: string;
+  isMock?: boolean;
+  personaSlug?: string;
+  memberType?: string;
+}
+
+export interface CreateGroupFromTemplateInput {
+  template_slug: string;
+  name: string;
+  topic: string;
+  description: string;
+  members: TemplateMemberAssignment[];
+  policyOverride?: TemplatePolicyOverride;
+  mockDelaySec?: number;
+  budgetMicros?: number;
+}
+
+export interface CreatedFromTemplate {
+  id: GroupId;
+  policyId: number;
+  templateSlug: string;
+}
+
+export async function listTemplates(
+  params: { locale?: TemplateLocale; category?: string } = {},
+): Promise<GroupTemplate[]> {
+  const query = new URLSearchParams();
+  if (params.locale) query.set("locale", params.locale);
+  if (params.category) query.set("category", params.category);
+  const suffix = query.toString();
+  return request<GroupTemplate[]>(
+    `/api/admin/templates${suffix ? `?${suffix}` : ""}`,
+  );
+}
+
+export async function createGroupFromTemplate(
+  input: CreateGroupFromTemplateInput,
+): Promise<GroupId> {
+  const res = await post<CreatedFromTemplate>(
+    "/api/admin/groups/from-template",
+    input,
+  );
+  return res.id;
+}
+
 export interface RunRow {
   id: number;
   groupId: number;

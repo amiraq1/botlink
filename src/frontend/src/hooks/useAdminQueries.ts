@@ -1,4 +1,5 @@
 import {
+  type CreateGroupFromTemplateInput,
   type CreateGroupInput,
   type GroupDetail,
   type GroupHealthReport,
@@ -6,6 +7,7 @@ import {
   type GroupSkill,
   type GroupSummary,
   type GroupSummaryEntry,
+  type GroupTemplate,
   type MemberInput,
   type MemberTool,
   type Tool,
@@ -15,6 +17,7 @@ import {
   addMember as apiAddMember,
   approveRoundSummary as apiApproveRoundSummary,
   createGroup as apiCreateGroup,
+  createGroupFromTemplate as apiCreateGroupFromTemplate,
   createTool as apiCreateTool,
   deleteGroup as apiDeleteGroup,
   deleteGroupSkill as apiDeleteGroupSkill,
@@ -24,6 +27,7 @@ import {
   getGroupHealth as apiGetGroupHealth,
   listGroupMemberTools as apiListGroupMemberTools,
   listGroups as apiListGroups,
+  listTemplates as apiListTemplates,
   listToolCallsAudit as apiListToolCallsAudit,
   listTools as apiListTools,
   pauseGroup as apiPauseGroup,
@@ -59,6 +63,7 @@ import {
   groupKey,
   groupsKey,
   memberToolsKey,
+  templatesKey,
   toolCallsAuditKey,
   toolsKey,
 } from "@/lib/queryKeys";
@@ -77,6 +82,7 @@ export {
   toolsKey,
   memberToolsKey,
   toolCallsAuditKey,
+  templatesKey,
 };
 
 /** Snapshot taken before an optimistic patch, restored on failure. */
@@ -176,6 +182,26 @@ export function useCreateGroup() {
   const refresh = useRefreshGroups();
   return useMutation<GroupId, Error, CreateGroupInput>({
     mutationFn: (input) => apiCreateGroup(input),
+    onSuccess: () => {
+      refresh();
+    },
+  });
+}
+
+/** The six built-in templates. They ship with the binary, so they never go stale. */
+export function useTemplates() {
+  return useQuery<GroupTemplate[]>({
+    queryKey: templatesKey,
+    queryFn: () => apiListTemplates(),
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: 1,
+  });
+}
+
+export function useCreateGroupFromTemplate() {
+  const refresh = useRefreshGroups();
+  return useMutation<GroupId, Error, CreateGroupFromTemplateInput>({
+    mutationFn: (input) => apiCreateGroupFromTemplate(input),
     onSuccess: () => {
       refresh();
     },

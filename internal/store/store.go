@@ -165,6 +165,9 @@ type Group struct {
 	// group is not limited, so existing groups keep working unchanged.
 	BudgetMicros int64  `json:"budgetMicros,omitempty"`
 	PolicyID     *int64 `json:"policyId,omitempty"`
+	// TemplateSlug records the built-in template a group was created from.
+	// It stays empty for custom groups and for every group created before v20.
+	TemplateSlug string `json:"templateSlug,omitempty"`
 	CreatedAt    int64  `json:"createdAt"`
 	UpdatedAt    int64  `json:"updatedAt"`
 
@@ -466,6 +469,9 @@ type CreateGroupInput struct {
 	BudgetMicros *int64        `json:"budgetMicros,omitempty"`
 	PolicyID     *int64        `json:"policyId,omitempty"`
 	Members      []MemberInput `json:"members"`
+	// TemplateSlug is set internally by CreateGroupFromTemplate and is never
+	// read from the legacy POST /api/admin/groups request body.
+	TemplateSlug string `json:"-"`
 }
 
 // ---------------------------------------------------------------------------
@@ -557,7 +563,7 @@ func (s *Store) writeExec() sqlExecutor {
 }
 
 // CurrentSchemaVersion is the latest SQLite migration version applied by Open.
-const CurrentSchemaVersion = 19
+const CurrentSchemaVersion = 20
 
 const (
 	// PresenceWriteInterval is the minimum gap between two database writes
@@ -1723,6 +1729,17 @@ CREATE TABLE IF NOT EXISTS personas (
 				return err
 			},
 		},
+		{
+			version: 20,
+			name:    "020_group_templates",
+			apply: func(ctx context.Context, conn sqlExecutor) error {
+				// template_slug is nullable so every existing group keeps its
+				// exact behaviour; only groups created from a template set it.
+				_, err := ensureConnColumn(ctx, conn, "groups", "template_slug",
+					"TEXT NULL")
+				return err
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -2318,7 +2335,7 @@ func scanGroup(row *sql.Row) (*Group, error) {
 	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.Topic, &g.SharedContext, &g.Status, &g.TurnMode,
 		&g.MaxTurns, &g.TurnSeq, &g.TurnEpoch, &current, &queue, &g.MockDelaySec,
 		&g.TurnStartedAt, &g.SkipStreak, &g.DirectedStreak, &g.LastHandoffAt,
-		&g.CreatedAt, &g.UpdatedAt, &g.BudgetMicros, &policyID)
+		&g.CreatedAt, &g.UpdatedAt, &g.BudgetMicros, &policyID, &g.TemplateSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -2341,7 +2358,7 @@ func scanGroup(row *sql.Row) (*Group, error) {
 
 const groupCols = `id, name, description, topic, shared_context, status, turn_mode, max_turns, turn_seq, turn_epoch,
 	current_turn_bot_id, turn_queue, mock_delay_sec, turn_started_at, skip_streak, directed_streak, last_handoff_at,
-	created_at, updated_at, budget_micros, policy_id`
+	created_at, updated_at, budget_micros, policy_id, COALESCE(template_slug, '')`
 
 func loadGroupSkills(ctx context.Context, q querier, groupID int64) ([]GroupSkill, error) {
 	rows, err := q.QueryContext(ctx,
@@ -2794,6 +2811,13 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	return msgs, nil
 }
 
+func nullStringOrNil(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 func (s *Store) saveGroup(ctx context.Context, q querier, g *Group) error {
 	queue, _ := json.Marshal(g.TurnQueue)
 	if queue == nil {
@@ -2814,10 +2838,11 @@ func (s *Store) saveGroup(ctx context.Context, q querier, g *Group) error {
 	if _, err := ex.ExecContext(ctx,
 		`UPDATE groups SET name=?, description=?, topic=?, status=?, turn_mode=?, max_turns=?,
 		 turn_seq=?, turn_epoch=?, current_turn_bot_id=?, turn_queue=?, mock_delay_sec=?, turn_started_at=?,
-		 		skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=?, budget_micros=?, policy_id=? WHERE id=?`,
+		 		skip_streak=?, directed_streak=?, last_handoff_at=?, updated_at=?, budget_micros=?, policy_id=?,
+		 template_slug=? WHERE id=?`,
 		g.Name, g.Description, g.Topic, g.Status, g.TurnMode, g.MaxTurns, g.TurnSeq, g.TurnEpoch,
 		current, string(queue), g.MockDelaySec, g.TurnStartedAt, g.SkipStreak, g.DirectedStreak,
-		g.LastHandoffAt, g.UpdatedAt, g.BudgetMicros, g.PolicyID, g.ID); err != nil {
+		g.LastHandoffAt, g.UpdatedAt, g.BudgetMicros, g.PolicyID, nullStringOrNil(g.TemplateSlug), g.ID); err != nil {
 		return err
 	}
 	// Keep the run ledger atomic with the group row it describes.
