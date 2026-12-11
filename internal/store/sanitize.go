@@ -13,6 +13,9 @@ var (
 		[]rune("http://"),
 		[]rune("https://"),
 		[]rune("www."),
+		[]rune("javascript:"),
+		[]rune("vbscript:"),
+		[]rune("data:"),
 	}
 )
 
@@ -56,16 +59,25 @@ func sanitizeText(raw string) string {
 	i := 0
 	for i < len(cleaned) {
 		ch := cleaned[i]
-		if (ch == 'h' || ch == 'H' || ch == 'w' || ch == 'W') && matchPattern(cleaned, i, linkPatterns) {
-			// A link wrapped as "[http://...]" must not leave a doubled bracket behind.
-			if n := len(result); n > 0 && result[n-1] == '[' {
-				result = result[:n-1]
+		if ch == 'h' || ch == 'H' || ch == 'w' || ch == 'W' ||
+			ch == 'j' || ch == 'J' || ch == 'v' || ch == 'V' ||
+			ch == 'd' || ch == 'D' {
+			if matched, patLen := matchPattern(cleaned, i, linkPatterns); matched {
+				// Only treat as a link when something follows the scheme
+				// without whitespace, so plain text like "data: 5" is preserved.
+				end := i + patLen
+				if end < len(cleaned) && !unicode.IsSpace(cleaned[end]) {
+					// A link wrapped as "[http://...]" must not leave a doubled bracket behind.
+					if n := len(result); n > 0 && result[n-1] == '[' {
+						result = result[:n-1]
+					}
+					result = append(result, linkMarker...)
+					for i < len(cleaned) && !unicode.IsSpace(cleaned[i]) {
+						i++
+					}
+					continue
+				}
 			}
-			result = append(result, linkMarker...)
-			for i < len(cleaned) && !unicode.IsSpace(cleaned[i]) {
-				i++
-			}
-			continue
 		}
 		result = append(result, ch)
 		i++
@@ -121,7 +133,7 @@ func lowerRune(r rune) rune {
 	return r
 }
 
-func matchPattern(rs []rune, i int, patterns [][]rune) bool {
+func matchPattern(rs []rune, i int, patterns [][]rune) (bool, int) {
 	for _, pr := range patterns {
 		if i+len(pr) > len(rs) {
 			continue
@@ -134,10 +146,10 @@ func matchPattern(rs []rune, i int, patterns [][]rune) bool {
 			}
 		}
 		if ok {
-			return true
+			return true, len(pr)
 		}
 	}
-	return false
+	return false, 0
 }
 
 func truncateRunes(s string, limit int) string {

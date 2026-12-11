@@ -115,10 +115,25 @@ func (l *windowLimiter) pruneLocked(now time.Time, maxKeys int) {
 			}
 		}
 		for maxKeys > 0 && len(l.windows) >= maxKeys {
-			for k := range l.windows {
-				delete(l.windows, k)
+			// Evict the least-consumed bucket (lowest count, then earliest reset)
+			// instead of an arbitrary map key, so a bucket that has reached its
+			// limit is not silently reset by an attacker flooding new keys.
+			var victim string
+			first := true
+			var victimCount int
+			var victimReset time.Time
+			for k, w := range l.windows {
+				if first || w.count < victimCount || (w.count == victimCount && w.reset.Before(victimReset)) {
+					victim = k
+					victimCount = w.count
+					victimReset = w.reset
+					first = false
+				}
+			}
+			if victim == "" {
 				break
 			}
+			delete(l.windows, victim)
 		}
 		l.lastPrune = now
 	}

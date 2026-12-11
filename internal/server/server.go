@@ -434,6 +434,10 @@ func (s *Server) groupID(r *http.Request) (int64, bool) {
 var tokenHexRegex = regexp.MustCompile(`\b[0-9a-fA-F]{32,64}\b`)
 
 func redactLog(msg string) string {
+	// RedactSecrets covers non-hex secrets (API keys, passwords, prefixed tokens,
+	// auth headers, kv secrets, room URL tokens); tokenHexRegex covers the
+	// 32-64 char hex agent tokens that RedactSecrets does not match.
+	msg = store.RedactSecrets(msg, nil)
 	return tokenHexRegex.ReplaceAllString(msg, "[REDACTED]")
 }
 
@@ -1092,6 +1096,16 @@ func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSONConditional(w, r, groupDetailETagSeed(id, beforeID, afterID, detail), detail)
 }
 
+// memberTokenFingerprint avoids storing the raw agent token in the ETag seed
+// while keeping the validator sensitive to token rotation.
+func memberTokenFingerprint(tok string) string {
+	if tok == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(sum[:4])
+}
+
 // groupDetailETagSeed fingerprints the admin group view. lastSeenAt is
 // deliberately excluded: the UI renders the boolean online flag, so presence
 // write churn must not invalidate the cache, while a change in online state
@@ -1115,7 +1129,7 @@ func groupDetailETagSeed(id, beforeID, afterID int64, d *store.GroupDetail) stri
 		fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%t:%t:%t:%d:%d:%d:%d:%d:%d:%s:%s|", m.BotID, m.Name, m.RoleTitle,
 			m.RolePrompt, m.AccentColor, m.IsMock, m.IsManaged, m.Online,
 			m.ConsecutiveFailures, m.SkipCount, m.AvgLatencyMs, m.P95LatencyMs, m.LastActivityAt,
-			m.CooldownUntil, m.CooldownReason, m.AgentToken)
+			m.CooldownUntil, m.CooldownReason, memberTokenFingerprint(m.AgentToken))
 	}
 	if d.Usage != nil {
 		fmt.Fprintf(&b, "|u:%t:%d:%d:%d:%t:%d:%d:%s|",

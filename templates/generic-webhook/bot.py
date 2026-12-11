@@ -168,13 +168,20 @@ def make_inbound_server(
             if self.path != "/webhook":
                 self._send_json(404, {"error": "not found"})
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(min(length, 64 * 1024))
+            length_raw = self.headers.get("Content-Length", "0")
+            if not (length_raw or "").strip().isdigit():
+                self._send_json(400, {"error": "invalid content-length"})
+                return
+            length = int(length_raw)
+            if length < 0 or length > 64 * 1024:
+                self._send_json(400, {"error": "invalid content-length"})
+                return
             if header_name and header_value:
                 got = self.headers.get(header_name, "")
                 if not hmac.compare_digest(got, header_value):
                     self._send_json(401, {"error": "unauthorized"})
                     return
+            raw = self.rfile.read(length) if length > 0 else b""
             if hmac_secret and not verify_signature(
                 raw,
                 self.headers.get(SIGNATURE_HEADER, ""),
@@ -183,12 +190,22 @@ def make_inbound_server(
             ):
                 self._send_json(401, {"error": "invalid signature"})
                 return
-
-            body = json.loads(raw.decode("utf-8"))
-            res = client.send_reply(
-                expected_turn_seq=int(body["expectedTurnSeq"]),
-                content=str(body["content"])[:MAX_REPLY_CHARS],
-            )
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                self._send_json(400, {"error": "invalid json"})
+                return
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "invalid json"})
+                return
+            try:
+                res = client.send_reply(
+                    expected_turn_seq=int(body["expectedTurnSeq"]),
+                    content=str(body["content"])[:MAX_REPLY_CHARS],
+                )
+            except (KeyError, TypeError, ValueError):
+                self._send_json(400, {"error": "invalid json"})
+                return
             self._send_json(200, {"accepted": res.accepted})
 
     return ThreadingHTTPServer((host, int(port_str)), InboundHandler)
