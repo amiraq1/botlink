@@ -1,7 +1,6 @@
 import Layout from "@/components/Layout";
 import LogoutButton from "@/components/LogoutButton";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { authKey, useIsAdmin } from "@/hooks/useAdminQueries";
 import { ApiError, login } from "@/lib/api";
 import { formatNumberAr } from "@/lib/convert";
@@ -215,7 +214,7 @@ function LoginPrompt() {
         <div className="flex flex-col gap-1.5 text-start">
           <label
             htmlFor="admin-password"
-            className="text-sm font-medium text-foreground"
+            className="text-xs font-semibold text-foreground-secondary"
           >
             كلمة مرور المشرف
           </label>
@@ -224,7 +223,7 @@ function LoginPrompt() {
               aria-hidden="true"
               className="pointer-events-none absolute inset-y-0 start-3 my-auto size-4 text-muted-foreground"
             />
-            <Input
+            <input
               id="admin-password"
               name="password"
               type="password"
@@ -240,9 +239,20 @@ function LoginPrompt() {
               disabled={locked}
               aria-invalid={error !== null ? true : undefined}
               aria-describedby={errorText ? "admin-login-error" : undefined}
-              className="h-11 ps-10 text-center"
+              className="admin-input h-11 w-full ps-3 pe-10 text-start text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-invalid:border-destructive"
             />
           </div>
+          {errorText ? (
+            <p
+              id="admin-login-error"
+              role="alert"
+              aria-live="polite"
+              data-ocid="auth.error_state"
+              className="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+            >
+              {errorText}
+            </p>
+          ) : null}
         </div>
         <Button
           type="submit"
@@ -260,17 +270,6 @@ function LoginPrompt() {
               : "تسجيل الدخول"}
         </Button>
       </form>
-      {errorText ? (
-        <p
-          id="admin-login-error"
-          role="alert"
-          aria-live="polite"
-          data-ocid="auth.error_state"
-          className="mt-4 flex items-start justify-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
-        >
-          {errorText}
-        </p>
-      ) : null}
     </Panel>
   );
 }

@@ -5,14 +5,17 @@ import {
 } from "@/components/RevokeSessionsDialog";
 import BotAvatar from "@/components/chat/BotAvatar";
 import type { GroupControls } from "@/components/chat/useGroupControls";
+import { GroupStatusBadge } from "@/components/ui/group-status-badge";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useSkipTurn } from "@/hooks/useAdminQueries";
 import { type GroupDetail, GroupStatus, TurnMode } from "@/lib/api";
 import {
+  accentClass,
   clampTurn,
   formatNumberAr,
   groupStatusLabelAr,
   isMemberOnline,
+  turnModeLabelAr,
 } from "@/lib/convert";
 import { cn } from "@/lib/utils";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -20,6 +23,7 @@ import {
   ArrowRight,
   Info,
   LogOut,
+  type LucideIcon,
   MoreVertical,
   Pause,
   Play,
@@ -43,34 +47,124 @@ interface ChatTopBarProps {
   onOpenControls: () => void;
 }
 
-function buildStatusLineText(detail: GroupDetail): string {
+/** "الدور ٣ من ٢٠" — the turn counter, kept separate from the live state text. */
+function turnLabelAr(detail: GroupDetail): string {
+  const turn = clampTurn(detail.group.turnSeq, detail.group.maxTurns);
+  return `الدور ${formatNumberAr(turn)} من ${formatNumberAr(detail.group.maxTurns)}`;
+}
+
+/** Turn progress as a percentage, clamped to the configured maximum. */
+function turnPercent(detail: GroupDetail): number {
+  const total = Number(detail.group.maxTurns);
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  const turn = clampTurn(detail.group.turnSeq, detail.group.maxTurns);
+  return Math.max(0, Math.min(100, Math.round((turn / total) * 100)));
+}
+
+interface NowState {
+  text: string;
+  /** Accent scope class of the member holding the turn, when there is one. */
+  accentClass?: string;
+  name?: string;
+  tone: "live" | "waiting" | "muted";
+}
+
+/**
+ * The single sentence that answers "whose turn is it, and what can I do next".
+ * The turn counter is rendered separately, so it is not repeated here.
+ */
+function nowState(detail: GroupDetail): NowState {
   const { group, members } = detail;
-  const turn = clampTurn(group.turnSeq, group.maxTurns);
-  const prefix = `الدور ${formatNumberAr(turn)}/${formatNumberAr(group.maxTurns)}`;
 
   if (group.status === GroupStatus.running) {
     if (group.turnMode === TurnMode.parallel) {
       const pending = members.filter((m) => group.turnQueue.includes(m.botId));
       if (pending.length > 0) {
-        const names = pending.map((m) => m.name).join("، ");
-        return `${prefix} • جولة متوازية (${names})`;
+        return {
+          text: `جولة متوازية: ${pending.map((m) => m.name).join("، ")} يكتبون الآن…`,
+          tone: "live",
+        };
       }
-      return `${prefix} • جولة متوازية قيد التنفيذ…`;
+      return { text: "جولة متوازية قيد التنفيذ…", tone: "live" };
     }
     const current = members.find((m) => m.botId === group.currentTurnBotId);
     if (current) {
-      return `${prefix} • ${current.name} يكتب الآن...`;
+      return {
+        text: "يكتب الآن…",
+        name: current.name,
+        accentClass: accentClass(current.accentColor, current.name),
+        tone: "live",
+      };
     }
-    return `${prefix} • جارٍ اختيار المتحدث التالي…`;
+    return { text: "جارٍ اختيار المتحدث التالي…", tone: "waiting" };
   }
 
-  return `${prefix} • ${groupStatusLabelAr(group.status)}`;
+  if (group.status === GroupStatus.waiting_for_leader) {
+    return { text: "بانتظار رسالة القائد لبدء الجولة", tone: "waiting" };
+  }
+  if (group.status === GroupStatus.paused) {
+    return {
+      text: "متوقفة مؤقتاً — استأنف من الأعلى للمتابعة",
+      tone: "waiting",
+    };
+  }
+  return {
+    text: `${groupStatusLabelAr(group.status)} — لا تستقبل رسائل جديدة`,
+    tone: "muted",
+  };
 }
 
 const MENU_ITEM =
   "flex min-h-10 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-start text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40";
 
-/** Sticky Messenger-style header: back, stacked group avatar, title, presence, search & overflow menu. */
+const ICON_BTN =
+  "flex size-9 shrink-0 items-center justify-center rounded-full transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40 sm:size-10";
+
+/** Header quick action: icon-only on phones, icon + label from `md` up. */
+function QuickAction({
+  ocid,
+  label,
+  icon: Icon,
+  onClick,
+  disabled,
+  tone = "neutral",
+  className,
+  iconClassName,
+}: {
+  ocid: string;
+  label: string;
+  icon: LucideIcon;
+  onClick: () => void;
+  disabled?: boolean;
+  tone?: "neutral" | "success";
+  className?: string;
+  iconClassName?: string;
+}) {
+  return (
+    <Tooltip label={label} side="bottom" align="center">
+      <button
+        type="button"
+        data-ocid={ocid}
+        aria-label={label}
+        onClick={onClick}
+        disabled={disabled}
+        className={cn(
+          "inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40",
+          "w-9 md:w-auto md:px-2.5",
+          tone === "success"
+            ? "border-success/40 bg-success/15 text-success hover:bg-success/25"
+            : "border-border bg-secondary/60 text-foreground-secondary hover:border-border-strong hover:bg-secondary hover:text-foreground",
+          className,
+        )}
+      >
+        <Icon aria-hidden="true" className={cn("size-4", iconClassName)} />
+        <span className="hidden md:inline">{label}</span>
+      </button>
+    </Tooltip>
+  );
+}
+
+/** Sticky Messenger-style header: identity, state, live turn and the routine controls. */
 export default function ChatTopBar({
   detail,
   controls,
@@ -97,6 +191,9 @@ export default function ChatTopBar({
     (Boolean(group.currentTurnBotId) || isParallel) &&
     !controls.busy &&
     !skip.isPending;
+
+  const now = nowState(detail);
+  const percent = turnPercent(detail);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -136,19 +233,19 @@ export default function ChatTopBar({
         data-ocid="groupchat.topbar"
         className="admin-topbar sticky top-0 z-20 flex shrink-0 flex-col"
       >
-        <div className="flex items-center gap-2.5 px-2.5 py-2.5 md:px-4">
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-2.5 py-2 md:gap-3 md:px-4">
           <Tooltip label="العودة إلى المجموعات" side="bottom" align="start">
             <Link
               to="/admin"
               data-ocid="groupchat.back_button"
               aria-label="العودة إلى المجموعات"
-              className="flex size-10 shrink-0 items-center justify-center rounded-full text-foreground transition-colors duration-fast hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              className={cn(ICON_BTN, "text-foreground hover:bg-secondary")}
             >
               <ArrowRight aria-hidden="true" className="size-5" />
             </Link>
           </Tooltip>
 
-          <div className="flex shrink-0 items-center -space-x-3 rtl:space-x-reverse">
+          <div className="hidden shrink-0 items-center -space-x-3 rtl:space-x-reverse sm:flex">
             {members.slice(0, 3).map((m) => (
               <BotAvatar
                 key={m.botId}
@@ -162,25 +259,74 @@ export default function ChatTopBar({
           </div>
 
           <div className="min-w-0 flex-1">
-            <h1 className="truncate font-display text-base font-bold leading-tight text-foreground md:text-lg">
-              {group.name}
+            {/* flex + dir="auto" so a long Latin name ellipsizes at its own end,
+                not at the RTL line start, while short names stay flush right. */}
+            <h1 className="flex min-w-0 font-display text-base font-bold leading-tight text-foreground md:text-lg">
+              <span className="truncate" dir="auto">
+                {group.name}
+              </span>
             </h1>
-            <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+            <div className="mt-1 flex min-w-0 items-center gap-2">
+              <GroupStatusBadge
+                ocid="groupchat.status_badge"
+                status={group.status}
+                size="sm"
+                className="shrink-0"
+              />
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-2xs text-foreground-secondary">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    connected ? "bg-success" : "bg-warning",
+                  )}
+                />
+                <span className="truncate tabular">
+                  {formatNumberAr(onlineCount)} من{" "}
+                  {formatNumberAr(members.length)} متصلون
+                </span>
+              </span>
               <span
                 aria-hidden="true"
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  connected ? "bg-success" : "bg-warning",
-                )}
+                className="hidden h-3 w-px shrink-0 bg-border md:block"
               />
-              <span className="min-w-0 truncate">
-                {formatNumberAr(onlineCount)} أعضاء متصلون
+              <span className="hidden shrink-0 text-2xs text-muted-foreground md:inline">
+                {turnModeLabelAr(group.turnMode)}
               </span>
-            </p>
+            </div>
           </div>
 
           <div className="ms-auto flex shrink-0 items-center gap-1">
-            <Tooltip label="بحث في المحادثة" side="bottom" align="end">
+            {controls.canResume ? (
+              <QuickAction
+                ocid="groupchat.quick_resume_button"
+                label="استئناف"
+                icon={Play}
+                tone="success"
+                onClick={controls.resume}
+                disabled={controls.busy}
+              />
+            ) : (
+              <QuickAction
+                ocid="groupchat.quick_pause_button"
+                label="إيقاف مؤقت"
+                icon={Pause}
+                onClick={controls.pause}
+                disabled={controls.busy || !controls.canPause}
+              />
+            )}
+
+            <QuickAction
+              ocid="groupchat.quick_skip_button"
+              label={isParallel ? "تخطي الجولة" : "تخطي الدور"}
+              icon={SkipForward}
+              onClick={handleSkipTurn}
+              disabled={!canSkip}
+              className="hidden sm:inline-flex"
+              iconClassName="rtl:-scale-x-100"
+            />
+
+            <Tooltip label="بحث في المحادثة" side="bottom" align="center">
               <button
                 type="button"
                 data-ocid="groupchat.search_toggle_button"
@@ -188,7 +334,7 @@ export default function ChatTopBar({
                 aria-expanded={searchOpen}
                 aria-label="بحث وتصفية في المحادثة"
                 className={cn(
-                  "flex size-10 shrink-0 items-center justify-center rounded-full transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                  ICON_BTN,
                   searchOpen || searchActive
                     ? "bg-primary/15 text-primary"
                     : "text-foreground-secondary hover:bg-secondary hover:text-foreground",
@@ -212,7 +358,7 @@ export default function ChatTopBar({
                   aria-label="خيارات المجموعة والتحكم"
                   onClick={() => setMenuOpen((open) => !open)}
                   className={cn(
-                    "flex size-10 shrink-0 items-center justify-center rounded-full transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                    ICON_BTN,
                     menuOpen
                       ? "bg-secondary text-foreground"
                       : "text-foreground-secondary hover:bg-secondary hover:text-foreground",
@@ -326,6 +472,16 @@ export default function ChatTopBar({
                     {isParallel ? "تخطي الجولة الحالية" : "تخطي الدور الحالي"}
                   </button>
 
+                  <div className="my-1.5 flex items-center gap-2 px-3">
+                    <span className="text-2xs font-semibold uppercase text-muted-foreground">
+                      إجراءات خطِرة
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="h-px flex-1 bg-destructive/25"
+                    />
+                  </div>
+
                   <button
                     type="button"
                     role="menuitem"
@@ -404,11 +560,57 @@ export default function ChatTopBar({
           </div>
         </div>
 
+        {/* Live state: turn progress, then the current speaker or the next action. */}
         <output
           data-ocid="groupchat.status_line"
-          className="block truncate border-t border-border-subtle/70 bg-background/45 px-3 py-1 text-center text-2xs text-muted-foreground"
+          aria-live="polite"
+          className="block border-t border-border-subtle/70 bg-background/40"
         >
-          {buildStatusLineText(detail)}
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-2xs md:px-4">
+            <span
+              data-ocid="groupchat.turn_progress"
+              className="relative inline-flex shrink-0 items-center overflow-hidden rounded-full border border-border bg-elevated/60 px-2 py-0.5 font-mono font-semibold text-foreground-secondary tabular"
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 start-0 bg-primary/25"
+                style={{ width: `${percent}%` }}
+              />
+              <span className="relative">{turnLabelAr(detail)}</span>
+            </span>
+
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  now.tone === "live"
+                    ? "animate-pulse-dot bg-success"
+                    : now.tone === "waiting"
+                      ? "bg-warning"
+                      : "bg-muted-foreground",
+                )}
+              />
+              <span className="min-w-0 truncate text-foreground-secondary">
+                {now.name ? (
+                  <>
+                    <bdi
+                      className={cn(
+                        "font-semibold",
+                        now.accentClass,
+                        "text-bot",
+                      )}
+                    >
+                      {now.name}
+                    </bdi>{" "}
+                    {now.text}
+                  </>
+                ) : (
+                  now.text
+                )}
+              </span>
+            </span>
+          </div>
         </output>
 
         {skip.isError ? (

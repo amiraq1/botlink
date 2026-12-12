@@ -512,97 +512,113 @@ export default function CreateGroupCard() {
           </div>
         </fieldset>
 
-        <div className="space-y-1.5">
-          <label
-            htmlFor={`${uid}-turns`}
-            className="block text-xs font-semibold text-foreground-secondary"
-          >
-            الحد الأقصى للأدوار
-          </label>
-          <input
-            ref={turnsInputRef}
-            id={`${uid}-turns`}
-            data-ocid="groups.max_turns_input"
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={MAX_TURNS_UPPER}
-            value={maxTurns}
-            aria-invalid={showTurnsError ? true : undefined}
-            aria-describedby={showTurnsError ? turnsErrorId : undefined}
-            onBlur={() => setTouched((t) => ({ ...t, maxTurns: true }))}
-            onChange={(e) => setMaxTurns(e.target.value)}
-            className={cn(
-              fieldClass,
-              "max-w-32 text-center",
-              showTurnsError &&
-                "border-destructive focus-visible:ring-destructive/40",
-            )}
-            dir="ltr"
+        <div className="space-y-3">
+          <SectionHeading
+            step={3}
+            title="سياسة التشغيل"
+            hint="حدود الأدوار والكلفة التي يتوقف عندها التشغيل تلقائياً."
           />
-          {showTurnsError ? (
-            <p
-              id={turnsErrorId}
-              role="alert"
-              data-ocid="groups.max_turns_error"
-              className="text-2xs font-medium text-destructive"
-            >
-              {maxTurnsErrorRaw}
-            </p>
-          ) : null}
-          <div className="space-y-1.5">
-            <label
-              htmlFor={`${uid}-budget`}
-              className="block text-xs font-semibold text-foreground-secondary"
-            >
-              سقف الكلفة (USD) — اختياري
-            </label>
-            <input
-              id={`${uid}-budget`}
-              data-ocid="groups.budget_input"
-              type="number"
-              inputMode="decimal"
-              min={0}
-              step="0.01"
-              value={budgetUsd}
-              onChange={(e) => setBudgetUsd(e.target.value)}
-              className={cn(fieldClass, "max-w-32 text-center")}
-              dir="ltr"
-              placeholder="0"
-            />
-            <p className="text-2xs text-muted-foreground">
-              ٠ = بدون سقف. يتوقف التشغيل تلقائياً عند بلوغ السقف.
-            </p>
+          <div
+            className={cn(
+              "grid gap-3",
+              templateMode ? "sm:grid-cols-2" : "sm:grid-cols-3",
+            )}
+          >
+            <div className="space-y-1.5">
+              <label
+                htmlFor={`${uid}-turns`}
+                className="block text-xs font-semibold text-foreground-secondary"
+              >
+                الحد الأقصى للأدوار
+              </label>
+              <input
+                ref={turnsInputRef}
+                id={`${uid}-turns`}
+                data-ocid="groups.max_turns_input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={MAX_TURNS_UPPER}
+                value={maxTurns}
+                aria-invalid={showTurnsError ? true : undefined}
+                aria-describedby={showTurnsError ? turnsErrorId : undefined}
+                onBlur={() => setTouched((t) => ({ ...t, maxTurns: true }))}
+                onChange={(e) => setMaxTurns(e.target.value)}
+                className={cn(
+                  fieldClass,
+                  "text-center",
+                  showTurnsError &&
+                    "border-destructive focus-visible:ring-destructive/40",
+                )}
+                dir="ltr"
+              />
+              {showTurnsError ? (
+                <p
+                  id={turnsErrorId}
+                  role="alert"
+                  data-ocid="groups.max_turns_error"
+                  className="text-2xs font-medium text-destructive"
+                >
+                  {maxTurnsErrorRaw}
+                </p>
+              ) : (
+                <p className="text-2xs text-muted-foreground">
+                  تتوقف المجموعة عند بلوغ هذا العدد.
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor={`${uid}-budget`}
+                className="block text-xs font-semibold text-foreground-secondary"
+              >
+                سقف الكلفة (USD)
+              </label>
+              <input
+                id={`${uid}-budget`}
+                data-ocid="groups.budget_input"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="0.01"
+                value={budgetUsd}
+                onChange={(e) => setBudgetUsd(e.target.value)}
+                className={cn(fieldClass, "text-center")}
+                dir="ltr"
+                placeholder="0"
+              />
+              <p className="text-2xs text-muted-foreground">
+                ٠ = بدون سقف. اختياري.
+              </p>
+            </div>
+            <div className={templateMode ? "hidden" : "space-y-1.5"}>
+              <label
+                htmlFor={`${uid}-policy`}
+                className="block text-xs font-semibold text-foreground-secondary"
+              >
+                معرّف السياسة
+              </label>
+              <input
+                id={`${uid}-policy`}
+                data-ocid="groups.policy_input"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                value={policyId}
+                onChange={(e) => setPolicyId(e.target.value)}
+                className={cn(fieldClass, "text-center")}
+                dir="ltr"
+                placeholder="0"
+              />
+              <p className="text-2xs text-muted-foreground">اختياري.</p>
+            </div>
           </div>
-          <div className={templateMode ? "hidden" : "space-y-1.5"}>
-            <label
-              htmlFor={`${uid}-policy`}
-              className="block text-xs font-semibold text-foreground-secondary"
-            >
-              معرّف السياسة (اختياري)
-            </label>
-            <input
-              id={`${uid}-policy`}
-              data-ocid="groups.policy_input"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              value={policyId}
-              onChange={(e) => setPolicyId(e.target.value)}
-              className={cn(fieldClass, "max-w-32 text-center")}
-              dir="ltr"
-              placeholder="0"
-            />
-          </div>
-          <p className="text-2xs text-muted-foreground">
-            تتوقف المجموعة تلقائياً عند بلوغ هذا العدد من الأدوار.
-          </p>
         </div>
 
         <div className="h-px bg-border-subtle" />
 
         <SectionHeading
-          step={3}
+          step={4}
           title="أعضاء المجموعة"
           hint="من ٢ إلى ١٠ بوتات، لكل بوت اسم ودور ولون مميز."
         />
