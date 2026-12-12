@@ -7,6 +7,10 @@ verified by a test, or explicitly deferred with a version.
 Applies to `android/`. Written against the server behavior documented in
 [`docs/protocol/admin-api/`](protocol/admin-api/README.md).
 
+Targets `minSdk 26`, `targetSdk 35`, `compileSdk 35`. The API floor matters for
+§3: **StrongBox Keymaster starts at API 28**, so on API 26–27 the client has
+TEE-backed Keystore only.
+
 ---
 
 ## 1. Threat model
@@ -53,6 +57,50 @@ and time, and a malicious OS vendor. Those are not defensible at the app layer.
       rotation and would lock out self-hosted deployments, which is the normal
       BOTLINK topology. Revisit only for a hosted offering.
 
+### 2.1 Cookie, `SameSite` and CSRF for a non-browser client
+
+`SameSite=Strict` is enforced by browsers. OkHttp is not a browser and will send
+the cookie to any host the jar covers, so the protection the server relies on
+must be reconstructed in the client. The server's `checkCSRF` is:
+
+```go
+if r.Header.Get("Sec-Fetch-Site") == "cross-site" { return false }
+if origin := r.Header.Get("Origin"); origin != "" {
+    if u, err := url.Parse(origin); err == nil && u.Host != "" &&
+        !strings.EqualFold(u.Host, r.Host) { return false }
+}
+return true
+```
+
+- [ ] **Never send an `Origin` header.** Not the base URL, not `app://…`, not
+      `null`. An `Origin` that does not match `r.Host` is a hard 403, and
+      `Origin: null` is also a mismatch. A native client that "helpfully" sets an
+      origin breaks every write.
+- [ ] **Never send `Sec-Fetch-Site`.** A native client has no business
+      impersonating a browser hint; sending `cross-site` is an unconditional 403.
+- [ ] **Attach the cookie only to the configured base-URL host.** No
+      `CookieJar` that accepts arbitrary domains. A request to any other host —
+      a redirect target, a link preview, an OAuth page — must not carry it.
+- [ ] **Treat any 3xx on an authenticated call as an error.** Do not follow
+      redirects with credentials attached (`followRedirects = false` for
+      authenticated requests). A redirect is either a misconfigured base URL or
+      an attempt to relocate the credential.
+- [ ] **Ignore `Set-Cookie` from any host other than the base-URL host.**
+- [ ] **Treat the cookie value as opaque.** Do not parse the
+      `base64url(exp).base64url(id).base64url(mac)` structure, do not verify the
+      HMAC locally, do not "refresh" it. There is no refresh endpoint. Expiry is
+      observed only as a 401 or an SSE `unauthorized` frame.
+- [ ] **Never send `OPTIONS`.** The server registers no `OPTIONS` handlers and
+      the contract has no preflight. A native client has no reason to issue one.
+- [ ] **Unit tests for all of the above** (`AuthHeaderTest`): no `Origin`, no
+      `Sec-Fetch-Site`, cookie attached for base host only, no cross-host leak,
+      3xx treated as error.
+
+Rationale: the absence of browser headers is not a hole to patch — it is the
+intended path for a native client. The danger is a developer adding `Origin`
+"for compatibility" and silently breaking every write with a 403 that looks like
+an auth failure.
+
 ---
 
 ## 3. Session storage
@@ -61,6 +109,17 @@ and time, and a malicious OS vendor. Those are not defensible at the app layer.
       is deprecated; use Google Tink `AEAD` with an `AndroidKeysetManager` keyset
       wrapped by an Android Keystore key. The keyset file is the only thing on
       disk; the key never leaves the Keystore.
+- [ ] **Keystore tier is explicit, not assumed.** `minSdk` is 26, but **StrongBox
+      Keymaster only exists from API 28 (Android 9)**. Required behaviour:
+      - API 28+: attempt `setIsStrongBoxBacked(true)`; on
+        `StrongBoxUnavailableException`, fall back to a TEE-backed key.
+      - API 26–27: TEE-backed key only. StrongBox is not available on these
+        devices and must not be requested.
+      - Record the resulting `KeyInfo.securityLevel` in the keyset metadata.
+      - If the level is `SOFTWARE`, log a degraded state and surface it once in
+        Settings; never ignore it silently.
+      - Never silently re-provision a key on a different tier; only on logout or
+        when the Keystore reports the key permanently invalidated.
 - [ ] **Keystore key requires no user authentication in v1**, so the app can
       refresh silently. Document the trade-off: a device that is unlocked is a
       device that can open the app. Biometric gating is a v1.2 candidate.
@@ -77,10 +136,32 @@ and time, and a malicious OS vendor. Those are not defensible at the app layer.
 
 ## 4. Secrets in the client
 
-- [ ] **`agentToken` is memory-only.** It may be held by the ViewModel for the
-      screen that displays it and must not be written to Room, DataStore, logs,
-      analytics, crash reports or clipboard-history-tracked fields. A "copy"
-      action is allowed but must use `ClipDescription.EXTRA_IS_SENSITIVE`.
+`MemberView.agentToken` is a live bot credential: whoever holds it can post
+replies as that bot. It is in the API because the operator has to paste it into
+the bot's prompt, so the client cannot avoid receiving it — it can only avoid
+spreading it.
+
+- [ ] **Masked by default.** Render as `••••••••` plus the last 4 characters.
+      No full value on load, on hover, in a tooltip, or in a preview. Revealing
+      is one deliberate tap.
+- [ ] **Memory-only.** The full value may live only in the open sheet's
+      `StateFlow` and, transiently, on the clipboard.
+- [ ] **No Room column.** `MemberEntity` must not have an `agentToken` column;
+      the DAO projection omits it. A schema test asserts the column is absent.
+- [ ] **Never in `SavedStateHandle` or `savedInstanceState`.** Both survive
+      process death through the system bundle.
+- [ ] **Never in `Intent` extras, `Bundle`, or a deep link.**
+- [ ] **Clipboard copy is flagged sensitive.** Set
+      `ClipDescription.EXTRA_IS_SENSITIVE = true` so the value stays out of
+      clipboard history and the clipboard preview UI.
+- [ ] **`FLAG_SECURE` while the token sheet is on screen**, so it cannot be
+      captured by the recents thumbnail or a screenshot. The rest of the app
+      does not set it, because operators legitimately screenshot transcripts.
+- [ ] **Cleared on lifecycle.** Dropped when the sheet is dismissed, when the
+      screen leaves `RESUMED`, on logout, on 401, and on `event: unauthorized`.
+      Rotation re-fetches rather than retaining.
+- [ ] **Rotate is destructive and confirmed.** The dialog names the bot and
+      states that the running bot stops working until its prompt is updated.
 - [ ] **Never log a request or response body for `/api/admin/groups/{id}/members`
       or the rotate-token endpoint.** Redact `agentToken` in any generic logging
       interceptor by key name, not by endpoint.
@@ -217,6 +298,6 @@ Run before every published build.
 | --- | --- | --- |
 | Certificate pinning | Not planned | Breaks on rotation; hostile to self-hosted deployments |
 | Biometric gate on app open | v1.2 | Adds friction for a tool used in short bursts; revisit with user feedback |
-| FCM push for stalled groups | v1.1 | Needs a server-side push sender and a device-token table — a server behavior change |
+| FCM push for stalled groups | v1.1, `RFC-ANDROID-002` | Needs a server-side push sender and a device-token table — a server behavior change, deliberately split out so v1.0 touches no Go code |
 | Remote session revoke from the app | v1.2 | The endpoint exists; the UI is desktop-shaped today |
 | Screenshot blocking on the token screen | v1.1 | `FLAG_SECURE` on the member-token sheet only; the rest of the app benefits from screenshots |

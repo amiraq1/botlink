@@ -75,6 +75,7 @@ A native client buys three things the web cannot:
 
 | Concern | Choice |
 | --- | --- |
+| SDK levels | `minSdk 26`, `targetSdk 35`, `compileSdk 35` — see [§10.1](#101-decided-sdk-levels) |
 | Language | Kotlin, JVM target 17 |
 | Concurrency | Coroutines + `StateFlow` |
 | UI | Jetpack Compose + Material 3 |
@@ -83,8 +84,9 @@ A native client buys three things the web cannot:
 | HTTP | Ktor Client (`OkHttp` engine) + `ContentNegotiation` with `kotlinx.serialization` |
 | Local cache | Room, with Paging 3 for the transcript |
 | Preferences and secrets | DataStore (prefs) + Google Tink AEAD wrapped by Android Keystore (session cookie) |
-| Background | WorkManager; FCM in v1.1 |
-| Quality | ktlint, detekt, GitHub Actions |
+| Build | Gradle + `build-logic` convention plugins + `libs.versions.toml` |
+| Background | WorkManager; FCM in v1.1 (`RFC-ANDROID-002`) |
+| Quality | ktlint, detekt, R8 with a checked-in ProGuard baseline, GitHub Actions |
 
 ### 4.2 Layering
 
@@ -209,9 +211,77 @@ Session expiry is detected by a 401 on any admin call. On 401 the client wipes
 the stored cookie, emits a single `SessionExpired` effect and navigates to login.
 It must not retry the request.
 
-CSRF: `checkCSRF` rejects `Sec-Fetch-Site: cross-site` and a mismatched
-`Origin`. A native client sends neither header, so requests pass. The client
-must **not** synthesize an `Origin` header.
+#### 6.1.1 Cookie, `SameSite` and CSRF behaviour for a non-browser client
+
+This is the part most likely to be got wrong, because the Android client is not
+a browser and does not participate in the same-origin model the server's guard
+was written for. The contract is:
+
+**What the server actually enforces** (`checkCSRF` in
+`internal/server/server.go`):
+
+```go
+if r.Header.Get("Sec-Fetch-Site") == "cross-site" { return false }
+if origin := r.Header.Get("Origin"); origin != "" {
+    if u, err := url.Parse(origin); err == nil && u.Host != "" &&
+        !strings.EqualFold(u.Host, r.Host) { return false }
+}
+return true
+```
+
+Three facts follow, and the client depends on all three:
+
+1. **No `Origin` header ⇒ the origin check is skipped.** A request with no
+   `Origin` and no `Sec-Fetch-Site` passes the guard.
+2. **An `Origin` that does not match `r.Host` ⇒ rejected with 403.** This
+   includes `Origin: null`, and includes a mobile app sending its own synthetic
+   origin such as `Origin: app://botlink`.
+3. **`Sec-Fetch-Site: cross-site` ⇒ rejected unconditionally**, regardless of
+   `Origin`.
+
+**Therefore the client must:**
+
+- **Never set `Origin`.** Not the base URL, not `app://`, not `null`. Ktor does
+  not add it by default; the client must not add it either. An interceptor test
+  asserts the outgoing request has no `Origin` header.
+- **Never set `Sec-Fetch-Site`.** Browsers add it; a native client that
+  impersonates a browser header gains nothing and risks a 403 if it ever says
+  `cross-site`.
+- **Set `Content-Type: application/json` on every write.** Not for CSRF, but
+  because the server's `DisallowUnknownFields` decoding path expects a JSON
+  body; a missing content type yields a 400 that looks like a validation bug.
+- **Send the cookie explicitly.** `SameSite=Strict` is a browser-enforced policy;
+  it has no meaning in OkHttp. The cookie travels because the client attaches it
+  to requests for the configured base URL host. The client must therefore:
+  - attach the cookie **only** to requests whose host equals the configured base
+    URL host (no wildcard cookie jar, no "send to every domain");
+  - strip the cookie on redirect to a different host — OkHttp does not follow
+    redirects with credentials by default, and the client must keep
+    `followRedirects = false` for authenticated calls, treating a 3xx as an
+    error rather than chasing it;
+  - ignore `Set-Cookie` from any host other than the base URL host.
+- **Treat the cookie as opaque.** The value is
+  `base64url(exp).base64url(sessionID).base64url(hmac)` and is signed
+  server-side. The client must not parse it to decide whether the session is
+  valid, must not recompute the HMAC, and must not "refresh" it — there is no
+  refresh endpoint. Expiry is observed only as a 401.
+- **Not attempt CORS preflight logic.** `OPTIONS` is not part of the contract;
+  the server registers no `OPTIONS` handlers. A native client never sends one.
+
+**What this means in practice:** the absence of browser headers is not a gap the
+client must work around — it is the intended path. The client is *more*
+permissive than a browser by construction, which is exactly why the security
+baseline forbids the client from ever synthesising those headers.
+
+**Failure signatures to test for explicitly:**
+
+| Client mistake | Server response | Test |
+| --- | --- | --- |
+| Sends `Origin: app://botlink` | 403 `forbidden` | `AuthHeaderTest.rejectsSyntheticOrigin` |
+| Sends `Sec-Fetch-Site: cross-site` | 403 `forbidden` | `AuthHeaderTest.rejectsSecFetchSite` |
+| Omits the cookie on a write | 401 `unauthorized` | `AuthHeaderTest.attachesCookieForBaseHost` |
+| Sends the cookie to a foreign host | request leaks a credential | `AuthHeaderTest.doesNotLeakCookieAcrossHosts` |
+| Follows a 302 with the cookie attached | credential leak to a redirect target | `AuthHeaderTest.treatsRedirectAsError` |
 
 ### 6.2 Live updates
 
@@ -281,20 +351,87 @@ Status is never conveyed by colour alone: each status has an icon and a label.
 A completed session stores `turnSeq` one above `maxTurns`, so the client clamps
 the displayed counter.
 
+### 6.6 Handling `MemberView.agentToken`
+
+`agentToken` is a **live bot credential**, not display metadata. An attacker who
+has it can post replies as that bot through `/api/room/{token}/reply`. The
+server returns it because the web UI has to show it to the operator so they can
+paste it into the bot's prompt. The Android client inherits that requirement and
+therefore inherits the risk; the rules below are mandatory, not advisory.
+
+**Masked by default.** The member detail surface shows the token as a masked
+string (`••••••••` plus the last 4 characters, e.g. `••••••••7f2a`) with a
+reveal affordance that is a deliberate, single tap. Nothing reveals it on load,
+on hover, in a preview, or as a tooltip. The full value is never rendered into
+the initial composition.
+
+**Memory-only.** The full value may live in exactly two places:
+
+1. The ViewModel's `StateFlow` for the sheet that is currently open.
+2. The system clipboard, for the duration of the copy action, flagged as
+   sensitive.
+
+It must **not** be written to:
+
+- Room — `MemberEntity` has no `agentToken` column. The DAO's projection omits
+  it. A schema test asserts the column does not exist.
+- DataStore or any preference.
+- `savedInstanceState` or `SavedStateHandle` (which survives process death via
+  the system bundle).
+- Any `Intent` extra, `Bundle`, or deep link.
+- The clipboard without `ClipDescription.EXTRA_IS_SENSITIVE = true`, so it does
+  not appear in clipboard history or the clipboard preview UI.
+
+**Never logged.** The logging interceptor redacts by key name (`agentToken`,
+`agent_token`, `password`, `cookie`, `Authorization`), not by endpoint — a new
+endpoint that returns a token is covered without anyone remembering to add it.
+Release builds have no body logging at all. Crash reporting drops request and
+response bodies. A unit test asserts the redaction set covers all five keys and
+that a serialised `MemberView` passed through the interceptor produces no token
+substring in the output.
+
+**Cleared on lifecycle events.** The value is dropped from the ViewModel when
+the sheet is dismissed, when the screen leaves `RESUMED`, on logout, on 401, and
+on `event: unauthorized`. Rotation re-fetches rather than retaining.
+
+**Rotate is destructive.** `POST .../members/{botId}/rotate-token` invalidates
+the previous token immediately, breaking any bot still using it. The client
+requires a confirmation dialog that names the bot and says the running bot will
+stop working until its prompt is updated.
+
+**Screenshot protection.** The member-token sheet sets `FLAG_SECURE` while it is
+on screen, so the token cannot be captured by the recents thumbnail or a
+screenshot. The rest of the app does not, because operators legitimately
+screenshot transcripts.
+
 ## 7. Delivery plan
 
 Phase 0 is done. The rest is sequenced so each phase ships something testable.
 
 ### Phase 1 — Scaffolding and design system
 
-- Gradle multi-module build, version catalog, ktlint + detekt, CI job.
-- `:core:designsystem`: dark Material 3 theme, tokens mirroring
+- Gradle multi-module build: `app`, `build-logic` (convention plugins),
+  `core/designsystem`, `core/model`, `core/network`, `core/datastore`,
+  `core/database`, `feature/auth`, `feature/groups`, `feature/groupchat`,
+  `feature/settings`. Only the modules needed by Phase 1 are populated; the rest
+  are declared so the graph is fixed early.
+- Version catalog `gradle/libs.versions.toml`; no dynamic versions.
+- R8/ProGuard baseline: keep rules for Ktor, kotlinx.serialization and Tink,
+  with `isMinifyEnabled = true` on release from day one so a shrinker problem
+  surfaces in Phase 1 rather than Phase 6.
+- ktlint + detekt wired through `build-logic` so every module inherits them.
+- Path-filtered CI: `.github/workflows/android.yml` with
+  `paths: ['android/**']`, so Go and React CI are untouched by an Android-only
+  change and vice versa.
+- `:core:designsystem`: dark Material 3 theme, tokens ported from
   `src/frontend/src/styles/tokens.css`, Arabic RTL typography scale, status
-  badge, accent rail.
+  badge, accent rail, and shared `Loading`/`Error`/`Empty`/`Offline` states.
 - Preview-driven: every composable has at least one `@Preview`, including an RTL
   preview with mixed Arabic/English content.
-- **Exit:** `./gradlew assembleDebug detekt ktlintCheck` green in CI; a
-  placeholder screen renders RTL correctly.
+- **Exit:** `./gradlew assembleDebug detekt ktlintCheck testDebugUnitTest`
+  green locally and in the filtered workflow; a placeholder screen renders RTL
+  correctly; `./gradlew assembleRelease` produces a shrunk, signed-nothing AAB
+  without missing-class errors.
 
 ### Phase 2 — Network, auth, session storage
 
@@ -343,11 +480,15 @@ Phase 0 is done. The rest is sequenced so each phase ships something testable.
 - **Exit:** release checklist in [ANDROID-SECURITY-BASELINE](ANDROID-SECURITY-BASELINE.md)
   fully ticked.
 
-### v1.1 — Notifications
+### v1.1 — Notifications (deferred to `RFC-ANDROID-002`)
 
 FCM topic per device, server-side push on "group paused" and "turn timed out".
-Requires a small server addition (a push sender) and is therefore explicitly
-deferred so v1 ships without touching the server's behavior.
+
+This is **explicitly split out of this RFC**. v1.0 ships with zero behavior
+change on the Go server; there is no push sender and no device-token table in
+this plan. `RFC-ANDROID-002` will cover the server-side additions (device-token
+registration endpoint, token storage, push sender, credential rotation) and the
+client-side FCM integration. Do not add server routes for push under this RFC.
 
 ## 8. Backlog
 
@@ -355,17 +496,20 @@ Task-ready, ordered. Each is sized to one focused session.
 
 | # | Task | Phase | Depends on |
 | --- | --- | --- | --- |
-| A-01 | Create `android/` Gradle root, `settings.gradle.kts`, version catalog, wrapper 8.x | 1 | — |
-| A-02 | Configure ktlint + detekt, fail on warnings, wire into `./gradlew check` | 1 | A-01 |
-| A-03 | GitHub Actions job: JDK 17, Gradle cache, `assembleDebug`, `detekt`, `ktlintCheck`, unit tests | 1 | A-02 |
-| A-04 | `:core:designsystem` module: colour scheme, type scale, spacing, shape tokens | 1 | A-01 |
-| A-05 | Port status badge, accent rail, and system-event pill composables; RTL + mixed-script previews | 1 | A-04 |
-| A-06 | `:core:model` module: `Group`, `GroupSummary`, `Member`, `Message`, `GroupStatus`, `TurnMode` | 1 | A-01 |
-| A-07 | `:core:network` module: Ktor client factory, base URL from BuildConfig, timeouts | 2 | A-06 |
-| A-08 | DTOs from `openapi.json`; serialization config; DTO→domain mappers with null-list normalisation | 2 | A-07 |
-| A-09 | `ApiResult` error mapping incl. `Retry-After` parsing for 429 | 2 | A-07 |
-| A-10 | Cookie handling: `HttpCookies` in memory + Tink-encrypted persistence | 2 | A-07 |
-| A-11 | Tink key provisioning in Android Keystore; unit tests for encrypt/decrypt round-trip | 2 | A-10 |
+| A-01 | Create `android/` Gradle root: `settings.gradle.kts`, `build-logic` convention plugins, `libs.versions.toml`, wrapper 8.x | 1 | — |
+| A-02 | Configure ktlint + detekt in `build-logic`, fail on warnings, wire into `./gradlew check` | 1 | A-01 |
+| A-03 | GitHub Actions workflow `.github/workflows/android.yml`, `paths: ['android/**']`, JDK 17, Gradle cache, `assembleDebug` + `testDebugUnitTest` + `detekt` + `ktlintCheck` | 1 | A-02 |
+| A-04 | R8/ProGuard baseline: keep rules for Ktor, kotlinx.serialization, Tink; `isMinifyEnabled` on release | 1 | A-01 |
+| A-05 | `:core:designsystem` module: colour scheme, type scale, spacing, shape tokens ported from `src/frontend/src/styles/tokens.css` | 1 | A-01 |
+| A-06 | Port status badge, accent rail, system-event pill; RTL + mixed-script previews | 1 | A-05 |
+| A-07 | Shared `Loading`/`Error`/`Empty`/`Offline` state composables | 1 | A-05 |
+| A-08 | `:core:model` module: `Group`, `GroupSummary`, `Member`, `Message`, `GroupStatus`, `TurnMode` | 1 | A-01 |
+| A-09 | `:core:network` module: Ktor client factory, base URL from BuildConfig, timeouts | 2 | A-08 |
+| A-10 | DTOs from `openapi.json`; serialization config; DTO→domain mappers with null-list normalisation | 2 | A-09 |
+| A-11 | `ApiResult` error mapping incl. `Retry-After` parsing for 429 | 2 | A-09 |
+| A-12 | Header policy tests: no `Origin`, no `Sec-Fetch-Site`, cookie only for base host, 3xx treated as error | 2 | A-09 |
+| A-13 | Cookie handling: `HttpCookies` in memory + Tink-encrypted persistence | 2 | A-09 |
+| A-14 | Keystore tier selection: StrongBox on API 28+ when available, TEE fallback on 26–27, tier recorded in keyset metadata | 2 | A-13 |
 | A-12 | `:feature:auth` login screen, ViewModel, inline error, loading state | 2 | A-09, A-11 |
 | A-13 | Root navigation: auth gate, session-expired effect handling | 2 | A-12 |
 | A-14 | `:core:database`: Room entities and DAOs for group summaries | 3 | A-08 |
@@ -388,7 +532,10 @@ Task-ready, ordered. Each is sized to one focused session.
 | A-31 | Baseline profile + macrobenchmark for cold start | 6 | A-23 |
 | A-32 | Accessibility pass: TalkBack, 48dp targets, contrast audit | 6 | A-27 |
 | A-33 | Crash reporting without tokens or message content; release checklist | 6 | A-31 |
-| A-34 | Signed AAB, internal track, closed testing | 6 | A-33 |
+| A-34 | Masked token display with deliberate reveal; `FLAG_SECURE` on the token sheet | 5 | A-29 |
+| A-35 | Redaction interceptor keyed on `agentToken`/`agent_token`/`password`/`cookie`/`Authorization` + test asserting no token survives serialisation | 2 | A-09 |
+| A-36 | Schema test: `MemberEntity` has no token column; token never enters `SavedStateHandle` | 3 | A-14 |
+| A-37 | Signed AAB, internal track, closed testing | 6 | A-33 |
 
 ## 9. Risks
 
@@ -396,22 +543,57 @@ Task-ready, ordered. Each is sized to one focused session.
 | --- | --- | --- |
 | SSE stream is server-capped at 128 per group | Many mobile clients on one group get 503 | Client already falls back to polling; document the cap; consider raising it if mobile adoption grows |
 | 2-minute stream lifetime looks like a flaky connection | Constant reconnect churn | Reconnect at 110s proactively; treat the close as normal in logs and telemetry |
-| `SameSite=Strict` cookie plus native client | Cookies are not sent cross-site, but a native client is same-origin by construction | Verified: native requests carry no `Origin`, so `checkCSRF` passes |
+| `SameSite=Strict` cookie plus native client | `SameSite` is a browser policy with no meaning in OkHttp; the guard could reject a synthetic `Origin` with 403 | Client never sets `Origin` or `Sec-Fetch-Site`; attaches the cookie only for the base host; treats 3xx as an error. Five header-policy tests in A-12 |
 | `Secure` cookie absent on plaintext deployments | Session cookie could travel in cleartext on a LAN | Client blocks plaintext except explicit allowlist; UI warns; [security baseline](ANDROID-SECURITY-BASELINE.md) requires TLS for anything public |
-| `agentToken` in `MemberView` | Leaks a bot credential into logs or backups | Never persisted, never logged; redaction test in Phase 5 |
+| `agentToken` in `MemberView` | Leaks a bot credential into logs, Room, SavedState or clipboard history | Masked by default, memory-only, no Room column, key-name redaction in the logging interceptor, `EXTRA_IS_SENSITIVE` on copy, `FLAG_SECURE` on the sheet. Tasks A-34…A-36 |
 | Spec drift after Phase 0 | Client silently breaks | The four contract tests fail the build on any surface change; regeneration is one command |
 | Compose RTL bugs with mixed scripts | Arabic layout breaks around English IDs | Per-message bidi isolation, RTL previews in CI-visible screenshots |
 | `ListTools` can return `null` | Crash on empty tool list | Mappers normalise `null` to `emptyList()`; covered by a unit test |
 
 ## 10. Open questions
 
-1. **Push notifications need a server change.** v1.1 requires a push sender and
-   a device-token table. That is a behavior change to the server and therefore
-   out of scope for this RFC; it needs its own RFC.
-2. **Multi-account.** One session at a time in v1. If operators run multiple
+1. **Multi-account.** One session at a time in v1. If operators run multiple
    BOTLINK deployments, that becomes a v1.2 feature with a profile switcher.
-3. **Minimum SDK.** Proposal: 26 (Android 8.0). Covers Keystore strong-box,
-   adaptive icons and ~97% of active devices. Needs a decision before Phase 1.
+2. **Push notification server changes.** Resolved as a scope split: v1.0 ships
+   with **zero behavior change on the Go server**. Server-side push delivery and
+   device-token storage move to a separate `RFC-ANDROID-002` targeting v1.1.
+   Nothing in this RFC assumes a server endpoint that does not exist today.
+
+## 10.1 Decided: SDK levels
+
+| Setting | Value | Rationale |
+| --- | --- | --- |
+| `minSdk` | **26** (Android 8.0) | Covers ~97% of active devices. API 26 is the first level where `AdaptiveIconDrawable`, `NotificationChannel` and the modern Keystore API are all available without compat shims. |
+| `targetSdk` | **35** (Android 15) | Current Play Store requirement. Enables edge-to-edge enforcement and the predictive back gesture, both of which the Compose navigation graph relies on. |
+| `compileSdk` | **35** | Matches `targetSdk`. |
+
+### Hardware-backed key storage across the API range
+
+The security baseline asks for the session key to be wrapped by an Android
+Keystore key. Hardware backing is not uniform across API 26–35, so the client
+must degrade explicitly rather than assume:
+
+| API level | Keymaster | Behaviour |
+| --- | --- | --- |
+| 26–27 | TEE only | Use a TEE-backed Keystore key. StrongBox is unavailable on these devices. |
+| 28+ | StrongBox available on some devices | **Prefer StrongBox** (`setIsStrongBoxBacked(true)`); if the device does not have a StrongBox Keymaster, the `StrongBoxUnavailableException` is caught and the client falls back to a TEE-backed key automatically. |
+
+Important correction: **StrongBox Keymaster starts at API 28 (Android 9), not
+API 26.** An earlier draft of this RFC said 26; that was wrong. API 26 and 27
+have TEE-backed Keystore but no StrongBox.
+
+Fallback order, implemented in `:core:datastore` and covered by a test that
+mocks each capability level:
+
+1. StrongBox-backed key (API 28+, device supports it)
+2. TEE-backed key (all API 26+)
+3. Software-backed key (should not occur on API 26+; logged as a degraded
+   state and surfaced once in Settings, never silently ignored)
+
+The chosen security level is recorded in the keystore keyset metadata so a later
+read can tell which tier produced the key. A key created on one tier is not
+silently replaced by another — the client only re-provisions on logout or when
+the Keystore reports the key as permanently invalidated.
 
 ## 11. Acceptance criteria for Phase 0
 
