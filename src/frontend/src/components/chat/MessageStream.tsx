@@ -239,10 +239,22 @@ export default function MessageStream({
             items.map((item) => {
               if (item.kind === "date_divider") {
                 return (
-                  <div key={item.key} className="flex justify-center py-1">
-                    <span className="bubble-system px-3 py-1 text-2xs">
+                  <div
+                    key={item.key}
+                    data-ocid="groupchat.date_divider"
+                    className="flex items-center gap-3 py-1"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-px flex-1 bg-border-subtle"
+                    />
+                    <span className="shrink-0 text-2xs font-medium text-muted-foreground">
                       {item.label}
                     </span>
+                    <span
+                      aria-hidden="true"
+                      className="h-px flex-1 bg-border-subtle"
+                    />
                   </div>
                 );
               }
@@ -257,7 +269,7 @@ export default function MessageStream({
                       aria-hidden="true"
                       className="h-px flex-1 bg-border-subtle"
                     />
-                    <span className="text-2xs font-medium text-muted-foreground">
+                    <span className="shrink-0 rounded-full border border-border-subtle bg-surface/80 px-2.5 py-0.5 font-mono text-2xs font-semibold text-foreground-secondary">
                       {item.label}
                     </span>
                     <span

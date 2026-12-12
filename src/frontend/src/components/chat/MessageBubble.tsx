@@ -26,6 +26,7 @@ import {
   ChevronUp,
   Code2,
   Copy,
+  Info,
   PenLine,
   Reply,
   Search,
@@ -613,7 +614,11 @@ function MessageBubble({
         data-message-id={message.id}
         className="msg-row flex animate-message-in justify-center py-1"
       >
-        <div className="bubble-system flex max-w-[92%] flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-4 py-1.5 text-center text-xs md:max-w-[75%]">
+        <div className="bubble-system flex max-w-[92%] flex-wrap items-center justify-center gap-x-2 gap-y-1 px-3.5 py-1.5 text-center text-xs md:max-w-[75%]">
+          <Info
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
           <p
             dir="auto"
             className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
@@ -622,7 +627,7 @@ function MessageBubble({
           </p>
           <time
             dateTime={new Date(message.createdAt).toISOString()}
-            className="shrink-0 font-mono text-2xs text-muted-foreground/80 tabular"
+            className="shrink-0 font-mono text-2xs text-muted-foreground tabular"
           >
             {formatClockAr(message.createdAt)}
           </time>

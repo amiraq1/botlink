@@ -4,14 +4,20 @@ import {
 } from "@/components/DeleteGroupDialog";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import {
+  GroupStatusIcon,
+  STATUS_BADGE_TONE,
+} from "@/components/ui/group-status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useGroups } from "@/hooks/useAdminQueries";
 import { GroupStatus, type GroupSummary } from "@/lib/api";
-import { formatNumberAr } from "@/lib/convert";
+import { formatNumberAr, groupStatusTone } from "@/lib/convert";
+import { readLastGroupId } from "@/lib/lastGroup";
 import { cn } from "@/lib/utils";
 import {
   AlertCircle,
   ArrowUpDown,
+  ListFilter,
   MessagesSquare,
   Plus,
   RefreshCw,
@@ -40,6 +46,22 @@ const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
   { value: GroupStatus.stopped, label: "متوقفة" },
 ];
 
+/** Selected filter chips reuse the exact status tones of the card badges. */
+function filterChipTone(value: StatusFilter): string {
+  if (value === "all") return "border-primary/50 bg-primary/15 text-primary";
+  const tone = STATUS_BADGE_TONE[groupStatusTone(value)];
+  switch (tone) {
+    case "success":
+      return "border-success/45 bg-success/15 text-success";
+    case "warning":
+      return "border-warning/45 bg-warning/15 text-warning";
+    case "primary":
+      return "border-primary/50 bg-primary/15 text-primary";
+    default:
+      return "border-border-strong bg-muted text-foreground-secondary";
+  }
+}
+
 /**
  * Deterministic order: last activity desc, then createdAt desc, then id desc.
  */
@@ -63,6 +85,8 @@ export default function GroupsList() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteGroupTarget | null>(
     null,
   );
+  // Read once: the marker only needs to reflect the last visit on this device.
+  const [currentGroupId] = useState<number | null>(() => readLastGroupId());
 
   // Keep a stable display order once the user starts viewing the list so
   // background polls update card metrics in place without sudden row jumps.
@@ -222,7 +246,7 @@ export default function GroupsList() {
           </div>
           <fieldset
             data-ocid="groups.status_filter"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex w-full min-w-0 flex-wrap items-center gap-1.5"
           >
             <legend className="sr-only">تصفية حسب الحالة</legend>
             {STATUS_FILTERS.map((opt) => {
@@ -235,12 +259,17 @@ export default function GroupsList() {
                   data-ocid={`groups.filter.${opt.value}`}
                   onClick={() => setStatusFilter(opt.value)}
                   className={cn(
-                    "inline-flex min-h-8 items-center rounded-full border px-3 text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                    "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                     selected
-                      ? "border-primary/60 bg-primary/15 text-primary"
+                      ? filterChipTone(opt.value)
                       : "border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground",
                   )}
                 >
+                  {opt.value === "all" ? (
+                    <ListFilter aria-hidden="true" className="size-3.5" />
+                  ) : (
+                    <GroupStatusIcon status={opt.value} className="size-3.5" />
+                  )}
                   {opt.label}
                 </button>
               );
@@ -396,6 +425,7 @@ export default function GroupsList() {
                   key={group.id.toString()}
                   group={group}
                   position={index + 1}
+                  isCurrent={currentGroupId === group.id}
                   onDelete={handleRequestDelete}
                 />
               ))}

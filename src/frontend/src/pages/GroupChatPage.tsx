@@ -27,6 +27,7 @@ import {
 } from "@/lib/chatOps";
 import { formatQuoteForComposer } from "@/lib/chatStream";
 import { formatNumberAr, parseGroupId } from "@/lib/convert";
+import { rememberLastGroupId } from "@/lib/lastGroup";
 import { cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
 import {
@@ -478,6 +479,11 @@ export default function GroupChatPage({ id }: { id: string }) {
   const live = useGroupEvents(groupId);
   const { data, isLoading, isError, refetch } = useGroupDetail(groupId, live);
   const [manualRetry, setManualRetry] = useState(false);
+
+  // Marks this group in the list on the next visit; display-only, never blocking.
+  useEffect(() => {
+    if (groupId !== null) rememberLastGroupId(groupId);
+  }, [groupId]);
 
   const handleRetry = () => {
     if (manualRetry) return;
