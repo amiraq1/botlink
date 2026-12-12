@@ -19,6 +19,7 @@
     "test": "pnpm -r --if-present run test",
     "check": "pnpm -r --if-present run check",
     "budget": "node scripts/check-bundle-size.mjs",
-    "fix": "pnpm -r --if-present run fix"
+    "fix": "pnpm -r --if-present run fix",
+    "spec:admin": "node docs/protocol/admin-api/gen-openapi.mjs"
   }
 }
