@@ -1,0 +1,161 @@
+# ADR-ANDROID-001 — A native Android client in the same monorepo, with a generated contract
+
+| Field | Value |
+| --- | --- |
+| Status | Accepted |
+| Date | 2026-12 |
+| Deciders | BOTLINK maintainers |
+| Related | [RFC-ANDROID-001](RFC-ANDROID-001.md), [ANDROID-SECURITY-BASELINE](ANDROID-SECURITY-BASELINE.md) |
+
+This record captures four decisions taken together. Each is listed with the
+alternatives that were rejected and the reason.
+
+---
+
+## Decision 1 — Build a native client rather than improving the mobile web
+
+**Context.** The admin UI is a React SPA that works on a phone, in the sense that
+it renders without horizontal scroll. But the operator jobs it exists for —
+"is the group still running, did the leader reply, stop it" — happen away from a
+desk. On a phone the SPA has three concrete problems: the layout reflows into
+something cramped, the SSE connection dies when the tab is backgrounded, and
+there is no way to be told a group stalled.
+
+**Decision.** Build a native Android client in Compose. Keep the web UI as the
+desktop surface.
+
+**Alternatives considered.**
+
+| Alternative | Why rejected |
+| --- | --- |
+| Progressive web app with push | Web push on Android is workable, but the SSE-plus-cookie session model does not survive backgrounding, and iOS would force a second implementation anyway. |
+| Wrapping the SPA in a WebView | Fastest to ship, but it inherits every mobile problem the SPA has. A WebView that reimplements the SPA's layout in a phone viewport is strictly worse than the browser. |
+| React Native | Would share component logic with the web UI, but the two UIs have almost no shared interaction model (hover menus vs bottom sheets), and it adds a JS toolchain to a repo whose frontend is already TypeScript. |
+| Native client, separate repository | Considered seriously. Rejected in Decision 2. |
+
+**Consequences.** A second UI to maintain, and a Kotlin toolchain in a repo that
+is currently Go plus TypeScript. Accepted because the mobile job is genuinely
+different, not a smaller version of the desktop job.
+
+---
+
+## Decision 2 — The client lives in this monorepo under `android/`
+
+**Context.** A client and a server that must stay in sync can either share a
+repository or coordinate across two.
+
+**Decision.** Put the Android client in `android/` inside the existing
+repository, on a feature branch, sharing the same contract tests.
+
+**Alternatives considered.**
+
+| Alternative | Why rejected |
+| --- | --- |
+| Separate `botlink-android` repo | A server-side contract change and the client change that follows it would land in two reviews with no automated link between them. The failure mode is silent: the server ships, the app breaks, and nothing fails in CI. |
+| Separate repo plus a published client SDK | More machinery than one small team needs, and it does not solve the ordering problem — it just moves it to a version number. |
+
+**Consequences.** CI must run two toolchains. Mitigated by keeping the Android
+build in its own workflow file so a Go-only change does not pay for a Gradle
+build, and vice versa. Root `AGENTS.md` gains the Android commands.
+
+---
+
+## Decision 3 — The server remains the single source of truth; no business logic in the client
+
+**Context.** Turn sequencing, status transitions, pause-on-silent-cycle, smart
+routing and the 45-second presence window are all server rules. A client that
+reimplements any of them will drift.
+
+**Decision.** The client is a view over server state plus a set of commands. It
+does not compute status, does not predict the next speaker, does not decide
+whether a reply was accepted, and does not implement retry logic that depends on
+server state. It shows what the server said.
+
+Specifically:
+
+- Reads are cache-first **for display only**; the cache is always marked stale
+  until a network refresh succeeds.
+- Writes are network-first with no optimistic update.
+- Errors are surfaced verbatim from the server's `{"error": …}` body.
+- The only client-side derived value permitted is presentation: formatting a
+  timestamp, clamping `turnSeq` to `maxTurns`, choosing a status colour.
+
+**Consequences.** The UI can feel slower than an optimistic one. Accepted: for
+an operator watching a bot group, correctness beats a 200ms head start, and an
+optimistic "paused" that the server then rejects is actively harmful.
+
+---
+
+## Decision 4 — Generate the OpenAPI document from the Go route table, and gate the build on it
+
+**Context.** The plan made a complete contract a precondition for any client
+code. `docs/protocol/v1/` documented only the agent-facing `/api/room/*`
+surface; the admin surface — roughly seventy routes — existed only as Go
+handlers and a 1,250-line `api.ts`. Writing a client against that means guessing
+nullability, optional fields and status codes.
+
+**Decision.** Produce one self-contained OpenAPI 3.1.0 document at
+`docs/protocol/admin-api/openapi.json`, generated by a script that scrapes the
+route table out of `internal/server/server.go` and merges it with hand-declared
+schemas. Enforce it with four Go tests that run on every `go test ./...`.
+
+**Alternatives considered.**
+
+| Alternative | Why rejected |
+| --- | --- |
+| Hand-write the YAML | Drifts on the first route added after it is written, and nothing detects it. |
+| Annotate the Go handlers and generate from source comments | Requires touching ~70 handlers and adding a codegen dependency to the server build. Higher churn, and the annotations still have to be written by hand — the drift risk moves, it does not disappear. |
+| Split into multiple `$ref`-linked files | Nicer for humans, worse for machines: the client would need a multi-file resolver, and the contract test's validator only resolves local `#/` refs. One file is consumable by any generator without configuration. |
+| Generate only the paths, hand-write schemas in a separate file | Two files that can disagree. The chosen approach keeps the operation-to-schema wiring in the same place as the operation. |
+
+**Why route-scraping, not route-listing.** The generator reads
+`s.mux.HandleFunc("<pattern>"` from `server.go` rather than maintaining its own
+list. A route with no contract entry is printed and exits non-zero. The
+direction of failure matters: forgetting to document a new route breaks the
+build instead of silently shipping an undocumented endpoint.
+
+**How the gate works.** Four tests, described in
+[`docs/protocol/admin-api/README.md`](protocol/admin-api/README.md):
+
+1. Route coverage plus a mirror-vs-scrape drift check (mutation-tested — adding
+   a route without documenting it fails).
+2. Spec integrity: 3.1.0, resolvable refs, `operationId` and documented
+   responses on every operation.
+3. Live payload validation: 25 cases against component schemas, including error
+   paths.
+4. Rate-limit contract: 429 with `Retry-After` and the `Error` schema.
+
+**Exclusions.** `GET /` (static assets) and `GET /metrics` (operator probe) are
+excluded by name, in both the generator and the test, each with a written
+reason. The test fails if the two lists disagree, and fails if an excluded route
+is also documented — so the exclusion cannot rot into an accidental omission.
+
+**Consequences.**
+
+- The client's DTOs are derived from a document that cannot drift.
+- Adding a server route now requires one extra step (add it to `ops`), which is
+  the point.
+- The document is checked in, so a reviewer sees contract changes in the diff.
+- A future non-Android client (CLI, iOS) inherits the same contract for free.
+
+---
+
+## Decision 5 — Keep Protocol v1 and the admin contract separate documents
+
+**Context.** There are now two OpenAPI documents in the repo.
+
+**Decision.** `docs/protocol/v1/` stays the agent-facing contract: what a running
+bot calls and how a turn works. `docs/protocol/admin-api/` is the human-facing
+contract: what the admin UI and the Android client call. They overlap only on
+`/api/room/{token}` and `/api/room/{token}/reply`.
+
+**Rationale.** They have different audiences, different stability promises and
+different failure modes. Merging them would put an agent-facing breaking-change
+note next to an operator UI change, and a bot author would have to read past
+sixty admin operations to find the four that concern them. Duplicating two
+endpoints across both documents is cheaper than that.
+
+**Consequences.** The two room endpoints appear twice. The room handler's
+behavior is already covered by `protocol_v1_contract_test.go`; the admin
+contract covers them from the client's point of view. If they ever disagree,
+`protocol_v1_contract_test.go` is authoritative for agent behavior.

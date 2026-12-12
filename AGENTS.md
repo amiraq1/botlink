@@ -25,6 +25,7 @@
 - **fix**: `pnpm fix`
 - **build**: `pnpm build`
 - **go checks**: `gofmt -l cmd internal` (must print nothing), `go vet ./...`, `go test -race ./...`
+- **regenerate admin API spec**: `pnpm spec:admin` (writes `docs/protocol/admin-api/openapi.json`; commit it with the change)
 - **run server**: `ADMIN_PASSWORD='...' go run ./cmd/server` (serves API + frontend on `:8080`)
 - **deploy (self-host)**: `docker compose up -d --build` (needs `.env` from `.env.example`); with a domain: `docker compose --profile https up -d --build` (Caddy on 80/443, `BOTLINK_DOMAIN` in `.env`)
 
@@ -38,3 +39,7 @@
 - Admin auth is a password (`ADMIN_PASSWORD`) plus a revocable, HMAC-signed HttpOnly cookie backed by `admin_sessions`; the public room endpoints never return agent tokens.
 - Room endpoints are rate-limited (60 GET / 10 POST per minute per trusted IP + token hash, plus a per-IP cap); client IP comes only from trusted proxy hops, never the first XFF element.
 - Real bots that stay silent for `TURN_TIMEOUT_SEC` (default 90s) are skipped without consuming a turnSeq; after a full silent cycle the group is paused with a system event.
+- The admin HTTP surface has a checked-in OpenAPI 3.1 contract in `docs/protocol/admin-api/`; `internal/server/admin_api_contract_test.go` fails the build when a route is registered without documentation, when a documented operation has no handler, when a `$ref` does not resolve, or when a live response does not match its schema. Adding a route therefore requires adding it to `ops` in `gen-openapi.mjs`, to `declaredAdminRoutes()` in the test, and regenerating.
+- `GET /` (static assets) and `GET /metrics` (bearer-guarded operator probe) are the only routes excluded from that contract; both are named with a reason in `outOfContractRoutes` and `OUT_OF_CONTRACT`, and the test fails if the two lists disagree.
+- `/healthz` is registered without a method prefix, so the route scrape must treat it as `GET`; the spec documents only `GET`.
+- `docs/protocol/v1/` is the agent-facing contract (bots calling `/api/room/*`); `docs/protocol/admin-api/` is the human-facing one (admin UI and the Android client). They intentionally overlap only on the two `/api/room/{token}` endpoints.
