@@ -5,9 +5,9 @@ on:
   # not delivered (or after a flaky job) without pushing an empty commit.
   workflow_dispatch:
   push:
-    branches: [main, ci/verify]
+    branches: [main, ci/verify, feature/android-native]
   pull_request:
-    branches: [main]
+    branches: [main, feature/android-native]
 
 permissions:
   contents: read

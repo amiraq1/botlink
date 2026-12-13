@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="foundation_title">فريق البوتات</string>
+    <string name="foundation_subtitle">فحص الأساسات: الاتجاه RTL والألوان ولغة الحالة</string>
+    <string name="foundation_members">الأعضاء المتصلون</string>
+    <string name="foundation_event">تم تخطي الدور: بقي البوت صامتاً</string>
+    <string name="foundation_offline">غير متصل: نعرض آخر حالة معروفة</string>
+    <string name="foundation_states">الحالات المشتركة</string>
+</resources>
