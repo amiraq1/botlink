@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Release and debug base policy: no cleartext. The session cookie is marked
+  Secure by the server whenever it arrives over TLS, and a cleartext hop would
+  put it on the wire in the clear.
+  The debug variant overrides this file and allows cleartext for the emulator
+  loopback addresses only.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

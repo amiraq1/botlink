@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  API 26–30 full-backup rules. Same two paths as data_extraction_rules.xml,
+  written with the same literal names so the pair cannot drift.
+-->
+<full-backup-content>
+    <exclude domain="file" path="datastore/botlink_session.preferences_pb" />
+    <exclude domain="sharedpref" path="botlink_session_keys.xml" />
+</full-backup-content>

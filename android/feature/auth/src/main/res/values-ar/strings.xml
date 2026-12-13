@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_title">تسجيل الدخول</string>
+    <string name="auth_subtitle">أدخل كلمة مرور المسؤول لهذا الخادم</string>
+    <string name="auth_password">كلمة المرور</string>
+    <string name="auth_submit">دخول</string>
+    <string name="auth_submitting">جارٍ الدخول…</string>
+    <string name="auth_notice_expired">انتهت الجلسة. سجّل الدخول من جديد.</string>
+    <string name="auth_notice_corrupt">تعذّرت قراءة الجلسة المحفوظة فحُذفت. سجّل الدخول من جديد.</string>
+    <string name="auth_notice_logged_out">تم تسجيل الخروج.</string>
+    <string name="auth_error_credentials">كلمة المرور غير صحيحة</string>
+    <string name="auth_error_redirect">تعذّر الوصول إلى الخادم: أعاد توجيه الطلب. تحقّق من عنوان الخادم.</string>
+    <string name="auth_error_rate_limited">محاولات كثيرة. أعد المحاولة بعد %1$d ثانية.</string>
+    <string name="auth_error_server">خطأ من الخادم: %1$s</string>
+    <string name="auth_error_network">تعذّر الوصول إلى الخادم. تحقّق من الاتصال.</string>
+    <string name="auth_error_storage">تعذّر حفظ الجلسة على هذا الجهاز.</string>
+</resources>

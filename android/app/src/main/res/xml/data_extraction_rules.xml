@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  API 31+ extraction rules. The two paths are the literal on-disk names from
+  SessionStorageNames: the DataStore record and the SharedPreferences file that
+  holds the Tink keyset wrapped by the Keystore key. Neither may leave the
+  device: a restored record cannot be decrypted on another device, and a
+  restored keyset would be a credential in someone else's backup.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="datastore/botlink_session.preferences_pb" />
+        <exclude domain="sharedpref" path="botlink_session_keys.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="datastore/botlink_session.preferences_pb" />
+        <exclude domain="sharedpref" path="botlink_session_keys.xml" />
+    </device-transfer>
+</data-extraction-rules>

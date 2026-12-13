@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">BOTLINK</string>
+    <string name="home_sign_out">Sign out</string>
+    <string name="base_url_missing_title">Server address is missing</string>
+    <string name="base_url_missing_message">This build has no valid server address. Set botlink.baseUrl to an http or https URL and build again.</string>
     <string name="foundation_title">Bot team</string>
     <string name="foundation_subtitle">Foundations check: RTL, colours and status language</string>
     <string name="foundation_members">Online members</string>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_title">Sign in</string>
+    <string name="auth_subtitle">Enter the admin password for this server</string>
+    <string name="auth_password">Password</string>
+    <string name="auth_submit">Sign in</string>
+    <string name="auth_submitting">Signing in…</string>
+    <string name="auth_notice_expired">The session ended. Sign in again.</string>
+    <string name="auth_notice_corrupt">The saved session could not be read and was deleted. Sign in again.</string>
+    <string name="auth_notice_logged_out">You are signed out.</string>
+    <string name="auth_error_credentials">Wrong password</string>
+    <string name="auth_error_redirect">Cannot reach the server: it redirected the request. Check the server address.</string>
+    <string name="auth_error_rate_limited">Too many attempts. Try again in %1$d seconds.</string>
+    <string name="auth_error_server">Server error: %1$s</string>
+    <string name="auth_error_network">Cannot reach the server. Check the connection.</string>
+    <string name="auth_error_storage">The session could not be saved on this device.</string>
+</resources>
