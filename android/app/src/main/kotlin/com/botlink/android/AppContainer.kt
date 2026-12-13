@@ -1,14 +1,18 @@
 package com.botlink.android
 
 import android.content.Context
+import com.botlink.android.core.database.BotlinkDatabase
 import com.botlink.android.core.datastore.session.SessionStorage
 import com.botlink.android.core.datastore.session.SessionStore
 import com.botlink.android.core.network.AuthApi
 import com.botlink.android.core.network.BaseUrl
 import com.botlink.android.core.network.BotlinkClient
 import com.botlink.android.core.network.BotlinkHttpClientFactory
+import com.botlink.android.core.network.GroupsApi
 import com.botlink.android.core.network.SessionExpiryHandler
 import com.botlink.android.feature.auth.AuthRepository
+import com.botlink.android.feature.groups.CachedGroupsRepository
+import com.botlink.android.feature.groups.GroupsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,27 +41,38 @@ class AppContainer(context: Context) {
     /** Emits once when the server rejects the stored cookie. */
     val sessionEndedEvents: SharedFlow<Unit> = sessionEnded
 
+    val database: BotlinkDatabase = BotlinkDatabase.create(context.applicationContext)
+
     private val sessionSource = StoreSessionSource(sessions)
 
-    val authRepository: AuthRepository? =
+    private val client: BotlinkClient? =
         baseUrl?.let { url ->
-            val client =
-                BotlinkClient(
-                    // BuildConfig.DEBUG is always false in release, so R8 folds
-                    // this to false and drops the logging plugin entirely.
-                    http =
-                    BotlinkHttpClientFactory.create(
-                        logHeaders = BuildConfig.DEBUG && BuildConfig.LOG_HEADERS
-                    ),
-                    baseUrl = url,
-                    sessions = sessionSource,
-                    expiry =
-                    SessionExpiryHandler(sessionSource) {
-                        sessionEnded.tryEmit(Unit)
-                    }
-                )
-            AuthRepository(AuthApi(client), sessions)
+            BotlinkClient(
+                // BuildConfig.DEBUG is always false in release, so R8 folds
+                // this to false and drops the logging plugin entirely.
+                http =
+                BotlinkHttpClientFactory.create(
+                    logHeaders = BuildConfig.DEBUG && BuildConfig.LOG_HEADERS
+                ),
+                baseUrl = url,
+                sessions = sessionSource,
+                expiry =
+                SessionExpiryHandler(sessionSource) {
+                    sessionEnded.tryEmit(Unit)
+                }
+            )
         }
+
+    val authRepository: AuthRepository? =
+        client?.let { AuthRepository(AuthApi(it), sessions) }
+
+    val groupsRepository: GroupsRepository? =
+        client?.let { CachedGroupsRepository(database.groupSummaryDao(), GroupsApi(it)) }
+
+    /** Wipe the cached group list: on logout and on session expiry. */
+    suspend fun clearCache() {
+        groupsRepository?.clearCache()
+    }
 
     private companion object {
         const val TAG = "BotlinkApp"

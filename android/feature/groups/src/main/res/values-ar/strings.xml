@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="groups_title">المجموعات</string>
+    <string name="groups_search">بحث في المجموعات</string>
+    <string name="groups_filter_all">الكل</string>
+    <string name="groups_empty">لا توجد مجموعات بعد</string>
+    <string name="groups_empty_message">أنشئ مجموعة من واجهة الويب</string>
+    <string name="groups_sign_out">تسجيل الخروج</string>
+</resources>

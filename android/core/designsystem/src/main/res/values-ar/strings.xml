@@ -5,6 +5,7 @@
     <string name="status_paused">متوقف مؤقتاً</string>
     <string name="status_completed">مكتمل</string>
     <string name="status_stopped">متوقف</string>
+    <string name="status_unknown">غير معروف</string>
     <string name="state_loading">جارٍ التحميل…</string>
     <string name="state_empty">لا يوجد شيء بعد</string>
     <string name="state_retry">إعادة المحاولة</string>

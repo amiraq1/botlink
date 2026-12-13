@@ -67,5 +67,6 @@ private fun ApiError.toLoginError(): LoginError = when (this) {
     is ApiError.Redirected -> LoginError.Redirected
     is ApiError.RateLimited -> LoginError.RateLimited(retryAfterSeconds)
     is ApiError.Http -> LoginError.Server(serverMessage)
+    is ApiError.Malformed -> LoginError.Server(null)
     is ApiError.Network -> LoginError.Network
 }

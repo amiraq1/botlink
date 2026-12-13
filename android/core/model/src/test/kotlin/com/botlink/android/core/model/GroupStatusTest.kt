@@ -1,7 +1,6 @@
 package com.botlink.android.core.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GroupStatusTest {
@@ -22,8 +21,8 @@ class GroupStatusTest {
     }
 
     @Test
-    fun `an unknown status maps to null instead of guessing`() {
-        assertNull(GroupStatus.fromWire("archived"))
+    fun `an unknown status maps to Unknown instead of guessing`() {
+        assertEquals(GroupStatus.Unknown, GroupStatus.fromWire("archived"))
     }
 
     @Test

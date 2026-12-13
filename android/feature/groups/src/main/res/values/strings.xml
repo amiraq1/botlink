@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="groups_title">Groups</string>
+    <string name="groups_search">Search groups</string>
+    <string name="groups_filter_all">All</string>
+    <string name="groups_empty">No groups yet</string>
+    <string name="groups_empty_message">Create one from the web admin</string>
+    <string name="groups_sign_out">Sign out</string>
+</resources>

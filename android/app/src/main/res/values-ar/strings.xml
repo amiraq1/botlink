@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="home_sign_out">خروج</string>
     <string name="base_url_missing_title">عنوان الخادم غير موجود</string>
     <string name="base_url_missing_message">هذه النسخة بلا عنوان خادم صالح. اضبط botlink.baseUrl على رابط http أو https ثم أعد البناء.</string>
-    <string name="foundation_title">فريق البوتات</string>
-    <string name="foundation_subtitle">فحص الأساسات: الاتجاه RTL والألوان ولغة الحالة</string>
-    <string name="foundation_members">الأعضاء المتصلون</string>
-    <string name="foundation_event">تم تخطي الدور: بقي البوت صامتاً</string>
-    <string name="foundation_offline">غير متصل: نعرض آخر حالة معروفة</string>
-    <string name="foundation_states">الحالات المشتركة</string>
 </resources>
