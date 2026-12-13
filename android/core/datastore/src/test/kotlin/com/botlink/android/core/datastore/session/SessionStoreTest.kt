@@ -80,12 +80,25 @@ class SessionStoreTest {
     @Test
     fun `a session sealed with another key is treated as corrupt and wiped`() = runTest {
         val wipes = AtomicInteger()
-        val writer = store(AesGcmSealer(), wipes = wipes)
+        // One DataStore instance: two instances on the same file are an error,
+        // so the rotation is simulated with a second sealer, not a second store.
+        val dataStore = newDataStore()
+        val writer =
+            SessionStore(
+                dataStore = dataStore,
+                sealer = AesGcmSealer(),
+                wipeKeyMaterial = { wipes.incrementAndGet() }
+            )
         writer.save(sample)
-        scopes.removeAt(scopes.lastIndex).cancel()
 
         val reasons = mutableListOf<String>()
-        val reader = store(AesGcmSealer(), wipes = wipes, onCorrupt = { reasons.add(it) })
+        val reader =
+            SessionStore(
+                dataStore = dataStore,
+                sealer = AesGcmSealer(),
+                wipeKeyMaterial = { wipes.incrementAndGet() },
+                onCorrupt = { reasons.add(it) }
+            )
 
         assertEquals(SessionLoad.Corrupt, reader.load())
         assertTrue(wipes.get() > 0)
@@ -126,15 +139,8 @@ class SessionStoreTest {
         wipes: AtomicInteger = AtomicInteger(),
         onCorrupt: (String) -> Unit = {}
     ): SessionStore {
-        val dataStore =
-            PreferenceDataStoreFactory.create(
-                scope = newScope(),
-                produceFile = {
-                    dataStoreFile().also { it.parentFile?.mkdirs() }
-                }
-            )
         return SessionStore(
-            dataStore = dataStore,
+            dataStore = newDataStore(),
             sealer = sealer,
             wipeKeyMaterial = { wipes.incrementAndGet() },
             onCorrupt = onCorrupt
@@ -142,6 +148,14 @@ class SessionStoreTest {
     }
 
     private fun newScope(): CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes.add(it) }
+
+    private fun newDataStore() =
+        PreferenceDataStoreFactory.create(
+            scope = newScope(),
+            produceFile = {
+                dataStoreFile().also { it.parentFile?.mkdirs() }
+            }
+        )
 
     private fun dataStoreFile(): File =
         File(File(dir, SessionStorage.DATASTORE_DIR), SessionStorageNames.DATASTORE_FILE)
