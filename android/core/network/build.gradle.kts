@@ -9,6 +9,7 @@ plugins {
 dependencies {
     // api: the app passes an HttpClient and a Json instance into BotlinkClient,
     // so both types must be visible to its compile classpath.
+    api(project(":core:model"))
     api(libs.ktor.client.core)
     api(libs.kotlinx.serialization.json)
 

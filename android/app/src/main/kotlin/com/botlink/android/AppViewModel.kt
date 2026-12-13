@@ -39,6 +39,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             container.sessionEndedEvents.collect {
+                container.clearCache()
                 _state.value = AppState.SignedOut(SignedOutReason.Expired)
             }
         }
@@ -51,6 +52,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun signOut() {
         viewModelScope.launch {
             container.authRepository?.logout()
+            container.clearCache()
             _state.value = AppState.SignedOut(SignedOutReason.LoggedOut)
         }
     }

@@ -20,11 +20,12 @@ import androidx.navigation.compose.rememberNavController
 import com.botlink.android.core.designsystem.theme.BotlinkColors
 import com.botlink.android.feature.auth.LoginNotice
 import com.botlink.android.feature.auth.LoginRoute
+import com.botlink.android.feature.groups.GroupsRoute
 
 private object Routes {
     const val LOADING = "loading"
     const val LOGIN = "login"
-    const val HOME = "home"
+    const val GROUPS = "groups"
 }
 
 /**
@@ -51,7 +52,7 @@ fun BotlinkApp(container: AppContainer) {
         when (state) {
             is AppState.Loading -> Unit
             is AppState.SignedIn ->
-                navController.navigate(Routes.HOME) {
+                navController.navigate(Routes.GROUPS) {
                     popUpTo(0) { inclusive = true }
                     launchSingleTop = true
                 }
@@ -80,11 +81,17 @@ fun BotlinkApp(container: AppContainer) {
                 )
             }
         }
-        composable(Routes.HOME) {
-            HomeScreen(
-                onSignOut = appViewModel::signOut,
-                showSignOut = container.authRepository != null
-            )
+        composable(Routes.GROUPS) {
+            val repository = container.groupsRepository
+            if (repository == null) {
+                MissingBaseUrlScreen()
+            } else {
+                GroupsRoute(
+                    repository = repository,
+                    onSignOut = appViewModel::signOut,
+                    showSignOut = container.authRepository != null
+                )
+            }
         }
     }
 }

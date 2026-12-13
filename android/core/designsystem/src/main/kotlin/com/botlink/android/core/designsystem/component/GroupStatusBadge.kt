@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -68,6 +69,12 @@ private fun statusAppearance(status: GroupStatus): StatusAppearance = when (stat
             Icons.Filled.StopCircle,
             stringResource(R.string.status_stopped),
             BotlinkColors.bot3
+        )
+    GroupStatus.Unknown ->
+        StatusAppearance(
+            Icons.Filled.HelpOutline,
+            stringResource(R.string.status_unknown),
+            BotlinkColors.foregroundMuted
         )
 }
 

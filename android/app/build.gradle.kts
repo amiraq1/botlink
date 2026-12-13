@@ -41,7 +41,9 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:network"))
     implementation(project(":core:datastore"))
+    implementation(project(":core:database"))
     implementation(project(":feature:auth"))
+    implementation(project(":feature:groups"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

@@ -29,4 +29,7 @@ sealed interface ApiError {
     data class Http(val status: Int, val serverMessage: String?) : ApiError
 
     data class Network(val reason: String) : ApiError
+
+    /** The response body could not be decoded into the expected shape. */
+    data class Malformed(val detail: String?) : ApiError
 }

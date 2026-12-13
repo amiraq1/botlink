@@ -5,10 +5,12 @@ enum class TurnMode(val wire: String) {
     AutoRoundRobin("auto_round_robin"),
     LeaderRound("leader_round"),
     Review("review"),
-    Parallel("parallel")
+    Parallel("parallel"),
+    Unknown("unknown")
     ;
 
     companion object {
-        fun fromWire(value: String): TurnMode? = entries.firstOrNull { it.wire == value }
+        /** Never null: an unrecognised wire value becomes [Unknown]. */
+        fun fromWire(value: String): TurnMode = entries.firstOrNull { it.wire == value } ?: Unknown
     }
 }

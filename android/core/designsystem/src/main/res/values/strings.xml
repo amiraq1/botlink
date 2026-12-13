@@ -5,6 +5,7 @@
     <string name="status_paused">Paused</string>
     <string name="status_completed">Completed</string>
     <string name="status_stopped">Stopped</string>
+    <string name="status_unknown">Unknown</string>
     <string name="state_loading">Loading…</string>
     <string name="state_empty">Nothing here yet</string>
     <string name="state_retry">Retry</string>
