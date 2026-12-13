@@ -43,7 +43,12 @@ class AppContainer(context: Context) {
         baseUrl?.let { url ->
             val client =
                 BotlinkClient(
-                    http = BotlinkHttpClientFactory.create(logHeaders = BuildConfig.LOG_HEADERS),
+                    // BuildConfig.DEBUG is always false in release, so R8 folds
+                    // this to false and drops the logging plugin entirely.
+                    http =
+                    BotlinkHttpClientFactory.create(
+                        logHeaders = BuildConfig.DEBUG && BuildConfig.LOG_HEADERS
+                    ),
                     baseUrl = url,
                     sessions = sessionSource,
                     expiry =
