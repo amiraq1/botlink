@@ -525,9 +525,16 @@ type Store struct {
 
 	// Turn ledger writer. The channel is bounded and writes are non-blocking,
 	// so no reply or SSE stream ever waits on turn recording.
+	//
+	// turnsMu guards the close of turnsCh (turnsClosed): a managed reply can
+	// still call enqueueTurn while Close runs, and sending on a closed channel
+	// panics. Senders hold the read lock for the duration of the send, so the
+	// close waits for them instead of racing them.
 	turnsCh      chan Turn
 	turnsFlushCh chan chan struct{}
 	turnsWG      sync.WaitGroup
+	turnsMu      sync.RWMutex
+	turnsClosed  bool
 	turnMu       sync.Mutex
 	turnHist     map[int64][]string
 
