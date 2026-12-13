@@ -133,18 +133,32 @@ func (s *Store) startTurnWriter() {
 }
 
 // stopTurnWriter flushes every buffered turn row and stops the writer.
+//
+// Close can run while a managed reply is still in flight, so the close takes
+// turnsMu for writing: every sender that already holds the read lock finishes
+// its send first, and senders that arrive later see turnsClosed.
 func (s *Store) stopTurnWriter() {
 	if s.turnsCh == nil {
 		return
 	}
 	s.FlushTurns(context.Background())
+	s.turnsMu.Lock()
+	s.turnsClosed = true
 	close(s.turnsCh)
+	s.turnsMu.Unlock()
 	s.turnsWG.Wait()
 }
 
 // enqueueTurn hands one turn to the writer without ever blocking the caller.
 func (s *Store) enqueueTurn(t Turn) {
 	if s.turnsCh == nil {
+		return
+	}
+	s.turnsMu.RLock()
+	defer s.turnsMu.RUnlock()
+	if s.turnsClosed {
+		// The store closed while this reply was in flight; there is no writer
+		// left to record the row.
 		return
 	}
 	select {
