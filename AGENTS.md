@@ -27,6 +27,10 @@
 - **go checks**: `gofmt -l cmd internal` (must print nothing), `go vet ./...`, `go test -race ./...`
 - **regenerate admin API spec**: `pnpm spec:admin` (writes `docs/protocol/admin-api/openapi.json`; commit it with the change)
 - **run server**: `ADMIN_PASSWORD='...' go run ./cmd/server` (serves API + frontend on `:8080`)
+- **android build**: `cd android && ./gradlew assembleDebug` (JDK 17, Android SDK 35)
+- **android checks**: `cd android && ./gradlew test detekt ktlintCheck` (`./gradlew ktlintFormat` fixes style)
+- **android release**: `cd android && ./gradlew assembleRelease` (R8 shrunk, unsigned)
+- **regenerate android palette**: `node android/tools/oklch-to-srgb.mjs` (exits non-zero when a contrast pair fails)
 - **deploy (self-host)**: `docker compose up -d --build` (needs `.env` from `.env.example`); with a domain: `docker compose --profile https up -d --build` (Caddy on 80/443, `BOTLINK_DOMAIN` in `.env`)
 
 ## Learnings

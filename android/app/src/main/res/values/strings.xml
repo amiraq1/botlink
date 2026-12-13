@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">BOTLINK</string>
+    <string name="foundation_title">Bot team</string>
+    <string name="foundation_subtitle">Foundations check: RTL, colours and status language</string>
+    <string name="foundation_members">Online members</string>
+    <string name="foundation_event">Turn skipped: the bot stayed silent</string>
+    <string name="foundation_offline">Offline: showing the last known state</string>
+    <string name="foundation_states">Shared states</string>
+</resources>

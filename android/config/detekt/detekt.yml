@@ -1,0 +1,59 @@
+# Detekt — Android module rules.
+#
+# `buildUponDefaultConfig = true` in QualityConventionPlugin, so this file only
+# states where the project deliberately differs from the defaults. Findings are
+# build failures: `maxIssues: 0` plus `ignoreFailures = false`.
+build:
+  maxIssues: 0
+
+complexity:
+  # Compose screens take a state object plus lambdas; eight is the useful limit.
+  LongParameterList:
+    active: true
+    functionThreshold: 8
+    constructorThreshold: 10
+    ignoreDefaultParameters: true
+    ignoreDataClasses: true
+  LongMethod:
+    threshold: 80
+  TooManyFunctions:
+    active: false
+  CyclomaticComplexMethod:
+    threshold: 15
+
+style:
+  # Colours live in the generated palette, dimensions in the token objects, so
+  # a magic number here is layout arithmetic, not a hidden design decision.
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    maxLineLength: 120
+  ReturnCount:
+    max: 3
+  UnusedPrivateMember:
+    active: true
+  UnusedPrivateProperty:
+    active: true
+  ForbiddenComment:
+    active: false
+
+naming:
+  # Compose composables are PascalCase by convention; detekt's rule handles the
+  # @Composable annotation, but the option is kept explicit so it cannot drift.
+  FunctionNaming:
+    active: true
+    ignoreAnnotated:
+      - Composable
+
+exceptions:
+  TooGenericExceptionCaught:
+    active: true
+    exceptionNames:
+      - ArrayIndexOutOfBoundsException
+      - Error
+      - Exception
+      - IllegalMonitorStateException
+      - NullPointerException
+      - IndexOutOfBoundsException
+      - RuntimeException
+      - Throwable
