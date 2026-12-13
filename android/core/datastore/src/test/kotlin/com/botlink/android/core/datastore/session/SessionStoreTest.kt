@@ -138,24 +138,21 @@ class SessionStoreTest {
         sealer: SessionSealer,
         wipes: AtomicInteger = AtomicInteger(),
         onCorrupt: (String) -> Unit = {}
-    ): SessionStore {
-        return SessionStore(
-            dataStore = newDataStore(),
-            sealer = sealer,
-            wipeKeyMaterial = { wipes.incrementAndGet() },
-            onCorrupt = onCorrupt
-        )
-    }
+    ): SessionStore = SessionStore(
+        dataStore = newDataStore(),
+        sealer = sealer,
+        wipeKeyMaterial = { wipes.incrementAndGet() },
+        onCorrupt = onCorrupt
+    )
 
     private fun newScope(): CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes.add(it) }
 
-    private fun newDataStore() =
-        PreferenceDataStoreFactory.create(
-            scope = newScope(),
-            produceFile = {
-                dataStoreFile().also { it.parentFile?.mkdirs() }
-            }
-        )
+    private fun newDataStore() = PreferenceDataStoreFactory.create(
+        scope = newScope(),
+        produceFile = {
+            dataStoreFile().also { it.parentFile?.mkdirs() }
+        }
+    )
 
     private fun dataStoreFile(): File =
         File(File(dir, SessionStorage.DATASTORE_DIR), SessionStorageNames.DATASTORE_FILE)
