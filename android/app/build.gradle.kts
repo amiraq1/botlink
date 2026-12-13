@@ -12,6 +12,21 @@ android {
         applicationId = "com.botlink.android"
         versionCode = 1
         versionName = "0.1.0"
+
+        // The server the app talks to. `-Pbotlink.baseUrl=https://…` overrides it;
+        // the default is the emulator's host loopback, which is debug-only.
+        val baseUrl = providers.gradleProperty("botlink.baseUrl").getOrElse("http://10.0.2.2:8080")
+        buildConfigField("String", "BASE_URL", "\"$baseUrl\"")
+    }
+
+    buildTypes {
+        debug {
+            // Header logging is sanitised but still debug-only.
+            buildConfigField("boolean", "LOG_HEADERS", "true")
+        }
+        release {
+            buildConfigField("boolean", "LOG_HEADERS", "false")
+        }
     }
 
     packaging {
@@ -24,11 +39,17 @@ android {
 dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":core:model"))
+    implementation(project(":core:network"))
+    implementation(project(":core:datastore"))
+    implementation(project(":feature:auth"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
 }
