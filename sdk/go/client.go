@@ -286,10 +286,12 @@ func readSSEStream(ctx context.Context, r io.Reader, events chan<- SSEEvent) err
 		}
 		if data != "" {
 			var payload struct {
-				Group int64 `json:"group"`
+				Group int64     `json:"group"`
+				State *SSEState `json:"state"`
 			}
 			if json.Unmarshal([]byte(data), &payload) == nil {
 				ev.Group = payload.Group
+				ev.State = payload.State
 			}
 		}
 		curEvent = ""

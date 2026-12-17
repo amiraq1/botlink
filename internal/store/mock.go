@@ -266,22 +266,31 @@ func (s *Store) RunningGroupIDs(ctx context.Context) ([]int64, error) {
 // RoomGroupForToken resolves a public agent token to its group without
 // loading any member fields (and never returning the token itself).
 func (s *Store) RoomGroupForToken(ctx context.Context, token string) (int64, bool, error) {
+	groupID, _, ok, err := s.RoomMemberForToken(ctx, token)
+	return groupID, ok, err
+}
+
+// RoomMemberForToken resolves a public agent token to its group and member
+// bot id (never returning the token itself), so room SSE frames can carry
+// the member-scoped isYourTurn flag.
+func (s *Store) RoomMemberForToken(ctx context.Context, token string) (int64, string, bool, error) {
 	var groupID int64
+	var botID string
 	h := HashToken(token)
 	err := s.readExec().QueryRowContext(ctx, `
-		SELECT b.group_id FROM bot_members b
+		SELECT b.group_id, b.bot_id FROM bot_members b
 		WHERE b.token_hash = ?
 		  AND NOT EXISTS (
 			SELECT 1 FROM managed_agents ma
 			WHERE ma.group_id = b.group_id AND ma.bot_id = b.bot_id
-		  )`, h).Scan(&groupID)
+		  )`, h).Scan(&groupID, &botID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, "", false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
-	return groupID, true, nil
+	return groupID, botID, true, nil
 }
 
 // ProcessExpiredTurn skips a silent real bot after timeoutMs. The whole

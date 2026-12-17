@@ -177,6 +177,20 @@ type Group struct {
 	endNote   string
 }
 
+// GroupTurnState is the minimal turn snapshot carried in SSE change frames
+// (perf item 8). It lets a bot decide whether a full room-state GET is
+// needed at all: only the member holding the turn (or a terminal status)
+// needs the messages, everyone else keeps waiting on the stream. It never
+// carries tokens or message text. IsYourTurn is set only for room streams,
+// where the member is known; admin streams omit it.
+type GroupTurnState struct {
+	Status           string  `json:"status"`
+	TurnSeq          int64   `json:"turnSeq"`
+	MaxTurns         int64   `json:"maxTurns"`
+	CurrentTurnBotID *string `json:"currentTurnBotId"`
+	IsYourTurn       *bool   `json:"isYourTurn,omitempty"`
+}
+
 type Member struct {
 	GroupID     int64  `json:"groupId"`
 	BotID       string `json:"botId"`

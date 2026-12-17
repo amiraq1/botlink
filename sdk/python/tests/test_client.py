@@ -97,7 +97,7 @@ class _ClientMockHandler(BaseHTTPRequestHandler):
         if self.path == "/api/room/tok-sse/events":
             payload = (
                 b'retry: 3000\n\nevent: ready\ndata: {"group":9}\n\n'
-                b': ping\n\nevent: change\ndata: {"group":9}\n\n'
+                b': ping\n\nevent: change\ndata: {"group":9,"state":{"status":"running","turnSeq":1,"maxTurns":2,"currentTurnBotId":"bot_2","isYourTurn":false}}\n\n'
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -259,6 +259,12 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(events[0].retry_ms, 3000)
         self.assertEqual(events[1].event, "change")
         self.assertEqual(events[1].group, 9)
+        # Perf item 8: state snapshot parsed; not-your-turn needs no GET,
+        # while a stateless frame (older server) keeps refetch behavior.
+        self.assertIsNone(events[0].state)
+        self.assertIsNotNone(events[1].state)
+        self.assertEqual(events[1].state.current_turn_bot_id, "bot_2")
+        self.assertFalse(events[1].state.needs_room_state())
 
     def test_format_peer_messages(self) -> None:
         out = botlink.format_peer_messages(

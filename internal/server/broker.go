@@ -3,8 +3,9 @@ package server
 import "sync"
 
 // eventBroker is a tiny in-memory pub/sub keyed by group. Subscribers get
-// coalesced wake-ups (a buffered channel of size one), never payloads, so a
-// stream can never carry room or member data.
+// coalesced wake-ups (a buffered channel of size one), never payloads; the
+// stream handler attaches a minimal turn-state snapshot at write time, so
+// the broker itself can never carry room or member data.
 type eventBroker struct {
 	mu          sync.Mutex
 	subs        map[int64]map[*subscription]struct{}

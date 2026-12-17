@@ -306,6 +306,15 @@ func (r *Runner) waitForChange(ctx context.Context) error {
 				}
 				return r.handleStreamFallback(ctx, streamErr)
 			}
+			// Perf item 8: a frame whose state snapshot says it is not
+			// this bot's turn (and the room is not finished) needs no
+			// room-state GET; keep waiting on the stream. The safety
+			// timer still forces a periodic GET, so presence (refreshed
+			// by room-state polls) stays within its threshold.
+			if (ev.Event == "change" || ev.Event == "ready") && !ev.State.NeedsRoomState() {
+				sawReady = true
+				continue
+			}
 			if ev.Event == "change" {
 				return nil
 			}

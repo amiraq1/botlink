@@ -1,10 +1,14 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/amiraq1/botlink/internal/store"
 )
 
 // handleGroupEvents streams coalesced change notifications for one admin
@@ -16,11 +20,12 @@ func (s *Server) handleGroupEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid group id")
 		return
 	}
-	s.streamEvents(w, r, id, true)
+	s.streamEvents(w, r, id, "", true)
 }
 
 // handleRoomEvents streams change notifications for a public agent room. The
-// stream carries only the group id: no tokens, no message content.
+// stream carries the group id plus a minimal turn-state snapshot: no tokens,
+// no message content.
 func (s *Server) handleRoomEvents(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	ip := s.clientIP(r)
@@ -32,7 +37,7 @@ func (s *Server) handleRoomEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Read-only token lookup by hash
-	groupID, ok, err := s.store.RoomGroupForToken(r.Context(), token)
+	groupID, botID, ok, err := s.store.RoomMemberForToken(r.Context(), token)
 	if err != nil {
 		s.handleStoreErr(w, err)
 		return
@@ -52,10 +57,34 @@ func (s *Server) handleRoomEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.roomTokenRateOK(w, r, token, false) {
 		return
 	}
-	s.streamEvents(w, r, groupID, false)
+	s.streamEvents(w, r, groupID, botID, false)
 }
 
-func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID int64, revalidateAdmin bool) {
+// sseEventData is the JSON payload of ready/change frames. State is the
+// perf-item-8 turn snapshot; it is omitted only when the snapshot read
+// fails, in which case clients fall back to the old group-only behavior
+// (refetch on every pulse).
+type sseEventData struct {
+	Group int64                 `json:"group"`
+	State *store.GroupTurnState `json:"state,omitempty"`
+}
+
+// eventFrame builds one ready/change frame with a fresh turn snapshot. The
+// snapshot is read at write time, so coalesced bursts report the latest
+// state, and it is one read-pool group-row read per delivered frame.
+func (s *Server) eventFrame(ctx context.Context, event string, groupID int64, botID string) string {
+	data := sseEventData{Group: groupID}
+	if state, err := s.store.TurnState(ctx, groupID, botID); err == nil {
+		data.State = state
+	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		payload = []byte(fmt.Sprintf(`{"group":%d}`, groupID))
+	}
+	return fmt.Sprintf("event: %s\ndata: %s\n\n", event, payload)
+}
+
+func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID int64, botID string, revalidateAdmin bool) {
 	sub, ok := s.broker.Subscribe(groupID)
 	if !ok {
 		w.Header().Set("Retry-After", "5")
@@ -87,12 +116,11 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID in
 		return true
 	}
 
-	readyFrame := fmt.Sprintf(
-		"retry: %d\n\nevent: ready\ndata: {\"group\":%d}\n\n", streamRetryMs, groupID)
+	readyFrame := fmt.Sprintf("retry: %d\n\n", streamRetryMs) +
+		s.eventFrame(r.Context(), "ready", groupID, botID)
 	if !writeFrame(readyFrame) {
 		return
 	}
-	changeFrame := fmt.Sprintf("event: change\ndata: {\"group\":%d}\n\n", groupID)
 
 	heartbeat := time.NewTicker(streamHeartbeat)
 	defer heartbeat.Stop()
@@ -118,7 +146,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, groupID in
 				return
 			}
 		case <-sub.Events():
-			if !writeFrame(changeFrame) {
+			if !writeFrame(s.eventFrame(r.Context(), "change", groupID, botID)) {
 				return
 			}
 		}

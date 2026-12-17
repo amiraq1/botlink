@@ -371,6 +371,29 @@ func botHoldsTurn(g *Group, botID string) bool {
 	return g.CurrentTurnBotID != nil && *g.CurrentTurnBotID == botID
 }
 
+// TurnState returns the minimal turn snapshot for SSE change frames from the
+// read pool: one group-row read, no messages, no presence write, and no lazy
+// mock application, so streaming a frame never mutates state. botID is the
+// room member the stream belongs to, or "" for admin streams (IsYourTurn is
+// then omitted). The IsYourTurn rule is botHoldsTurn, exactly as GetRoomState.
+func (s *Store) TurnState(ctx context.Context, groupID int64, botID string) (*GroupTurnState, error) {
+	g, err := loadGroup(ctx, s.readExec(), groupID)
+	if err != nil {
+		return nil, err
+	}
+	state := &GroupTurnState{
+		Status:           g.Status,
+		TurnSeq:          g.TurnSeq,
+		MaxTurns:         g.MaxTurns,
+		CurrentTurnBotID: g.CurrentTurnBotID,
+	}
+	if botID != "" {
+		yourTurn := botHoldsTurn(g, botID)
+		state.IsYourTurn = &yourTurn
+	}
+	return state, nil
+}
+
 // parallelParticipants returns all members eligible to reply in a parallel
 // round in sorted bot_id order (external/mock members plus enabled managed bots).
 func parallelParticipants(ms []Member) []string {

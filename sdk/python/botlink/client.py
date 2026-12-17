@@ -22,6 +22,7 @@ from .types import (
     ReplyResponse,
     RoomState,
     SSEEvent,
+    SSEState,
     ToolCallRequest,
     ToolCallResponse,
     UnknownTokenError,
@@ -249,14 +250,18 @@ def _iter_sse_events(
     def _build_event() -> SSEEvent:
         data = "\n".join(data_lines)
         group: int | None = None
+        state: SSEState | None = None
         if data:
             try:
                 parsed = json.loads(data)
                 if isinstance(parsed, dict) and isinstance(parsed.get("group"), int):
                     group = parsed["group"]
+                    state = SSEState.from_dict(parsed.get("state"))
             except ValueError:
                 pass
-        return SSEEvent(event=cur_event, data=data, group=group, retry_ms=retry_ms)
+        return SSEEvent(
+            event=cur_event, data=data, group=group, state=state, retry_ms=retry_ms
+        )
 
     while True:
         if stop_event is not None and stop_event.is_set():

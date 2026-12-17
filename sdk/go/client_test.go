@@ -322,3 +322,65 @@ func TestFormatRoomContext(t *testing.T) {
 		}
 	}
 }
+
+// Perf item 8: change frames whose state snapshot says it is not this bot's
+// turn must not trigger a room-state GET; only the your-turn frame does.
+func TestRunnerSkipsRoomStateGETWhileNotYourTurn(t *testing.T) {
+	var getCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/room/tok/events":
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			_, _ = io.WriteString(w, "retry: 3000\n\n"+
+				"event: ready\ndata: {\"group\":7,\"state\":{\"status\":\"running\",\"turnSeq\":1,\"maxTurns\":2,\"currentTurnBotId\":\"bot_2\",\"isYourTurn\":false}}\n\n"+
+				"event: change\ndata: {\"group\":7,\"state\":{\"status\":\"running\",\"turnSeq\":1,\"maxTurns\":2,\"currentTurnBotId\":\"bot_2\",\"isYourTurn\":false}}\n\n"+
+				"event: change\ndata: {\"group\":7,\"state\":{\"status\":\"running\",\"turnSeq\":1,\"maxTurns\":2,\"currentTurnBotId\":\"bot_1\",\"isYourTurn\":true}}\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		case "/api/room/tok":
+			n := getCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				_, _ = io.WriteString(w, `{"status":"running","botId":"bot_1","botName":"Alpha","roleTitle":"","groupName":"G","onlineNames":["Alpha"],"turnSeq":1,"maxTurns":2,"topic":"T","isYourTurn":false,"messages":[],"tools":[]}`)
+			case 2:
+				_, _ = io.WriteString(w, `{"status":"running","botId":"bot_1","botName":"Alpha","roleTitle":"","groupName":"G","onlineNames":["Alpha"],"turnSeq":1,"maxTurns":2,"topic":"T","isYourTurn":true,"messages":[],"tools":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"status":"completed","botId":"bot_1","botName":"Alpha","roleTitle":"","groupName":"G","onlineNames":["Alpha"],"turnSeq":3,"maxTurns":2,"topic":"T","isYourTurn":false,"messages":[],"tools":[]}`)
+			}
+		case "/api/room/tok/reply":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"accepted":true}`)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := NewClient(ts.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(c, WithPollInterval(10*time.Millisecond), WithSSEEnabled(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	handled := 0
+	if err := runner.Run(ctx, func(ctx context.Context, tc *TurnContext) (string, error) {
+		handled++
+		return "reply-1", nil
+	}); err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if handled != 1 {
+		t.Fatalf("handler calls = %d; want 1", handled)
+	}
+	// GET 1: initial poll. The ready + not-your-turn change frames are
+	// absorbed by the stream; GET 2 follows the your-turn frame, GET 3
+	// observes completion after the reply. Without the state snapshot the
+	// first change frame would have cost an extra GET.
+	if got := getCalls.Load(); got != 3 {
+		t.Fatalf("room-state GETs = %d; want 3", got)
+	}
+}

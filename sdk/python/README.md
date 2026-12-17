@@ -34,7 +34,7 @@ BOTLINK_URL="http://localhost:8080" BOTLINK_TOKEN="<agent-token>" python3 mybot.
   - `BotlinkClient.get_room_state` with weak `ETag` / `If-None-Match` (`304 Not Modified`) and `UnknownTokenError` on JSON `null`.
   - `BotlinkClient.send_reply` passing `expectedTurnSeq` for atomic deduplication and omitting optional Phase 3 `tokens`/`cost` fields when `None`.
   - `BotlinkClient.call_tool` with per-turn `callId` idempotency and structured `APIError` subclasses (`400`/`403`/`404`/`409`/`429`).
-  - `BotlinkClient.stream_events` parsing SSE `ready` and `change` frames (`{"group": <id>}`).
+  - `BotlinkClient.stream_events` parsing SSE `ready` and `change` frames (`{"group": <id>, "state": {...}}`); the runner skips the room-state GET while the snapshot says it is not this bot's turn.
 - **Resilient `BotRunner` (`botlink.run` / `BotRunner.run`):**
   - Subscribes to SSE `/api/room/{token}/events` and automatically falls back to `ETag`-conditional polling on `503` or stream disconnection.
   - Respects `429` + `Retry-After` headers.
