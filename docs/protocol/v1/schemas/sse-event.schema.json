@@ -1,15 +1,57 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/amiraq1/botlink/docs/protocol/v1/schemas/sse-event.schema.json",
-  "title": "RoomSSEEventData",
-  "description": "JSON payload carried in SSE 'data:' lines for event: ready and event: change on GET /api/room/{token}/events. Never carries tokens or message text.",
-  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "required": ["group"],
+  "description": "JSON payload carried in SSE 'data:' lines for event: ready and event: change on GET /api/room/{token}/events. The optional state snapshot lets a bot skip the room-state GET while it is not its turn; clients that ignore it keep the old refetch-on-pulse behavior. Never carries tokens or message text.",
   "properties": {
     "group": {
-      "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "type": "integer"
+    },
+    "state": {
+      "additionalProperties": false,
+      "properties": {
+        "currentTurnBotId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isYourTurn": {
+          "description": "Room streams only: whether the member this token belongs to currently holds the turn (same rule as RoomState.isYourTurn, including parallel mode).",
+          "type": "boolean"
+        },
+        "maxTurns": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "waiting_for_leader",
+            "paused",
+            "completed",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        "turnSeq": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "turnSeq",
+        "maxTurns",
+        "currentTurnBotId"
+      ],
+      "type": "object"
     }
-  }
+  },
+  "required": [
+    "group"
+  ],
+  "title": "RoomSSEEventData",
+  "type": "object"
 }

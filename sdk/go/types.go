@@ -181,11 +181,37 @@ type ToolCallResponse struct {
 	Cost   *UsageCost      `json:"cost,omitempty"`
 }
 
+// SSEState is the turn-state snapshot carried in ready/change frames
+// (perf item 8). While IsYourTurn is false and Status is not terminal, a
+// bot can keep waiting on the stream instead of re-fetching room state.
+type SSEState struct {
+	Status           RoomStatus `json:"status"`
+	TurnSeq          int64      `json:"turnSeq"`
+	MaxTurns         int64      `json:"maxTurns"`
+	CurrentTurnBotID *string    `json:"currentTurnBotId"`
+	IsYourTurn       *bool      `json:"isYourTurn,omitempty"`
+}
+
+// NeedsRoomState reports whether this snapshot requires a full room-state
+// GET: it is this bot's turn, the room reached a terminal status, or the
+// snapshot is absent/incomplete (older servers), which keeps the previous
+// refetch-on-pulse behavior.
+func (s *SSEState) NeedsRoomState() bool {
+	if s == nil || s.IsYourTurn == nil {
+		return true
+	}
+	if s.Status == StatusCompleted || s.Status == StatusStopped {
+		return true
+	}
+	return *s.IsYourTurn
+}
+
 // SSEEvent represents a parsed Server-Sent Event from GET /api/room/{token}/events.
 type SSEEvent struct {
 	Event   string
 	Data    string
 	Group   int64
+	State   *SSEState
 	RetryMs int
 }
 

@@ -209,6 +209,15 @@ class BotRunner:
                 for ev in self.client.stream_events(stop_event=stream_stop):
                     if stop.is_set() or stream_stop.is_set():
                         return
+                    # Perf item 8: a frame whose state snapshot says it
+                    # is not this bot's turn needs no room-state GET; keep
+                    # waiting. The safety deadline still forces a periodic
+                    # GET, so presence stays within its threshold.
+                    if ev.event in ("change", "ready") and (
+                        ev.state is not None and not ev.state.needs_room_state()
+                    ):
+                        saw_ready = True
+                        continue
                     if ev.event == "change":
                         saw_change = True
                         done.set()

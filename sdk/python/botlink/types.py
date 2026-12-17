@@ -420,12 +420,53 @@ class ToolCallResponse:
 
 
 @dataclass(slots=True)
+class SSEState:
+    """Turn-state snapshot carried in ready/change frames (perf item 8).
+
+    While ``is_your_turn`` is False and the status is not terminal, a bot
+    can keep waiting on the stream instead of re-fetching room state.
+    """
+
+    status: str
+    turn_seq: int
+    max_turns: int
+    current_turn_bot_id: str | None = None
+    is_your_turn: bool | None = None
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> SSEState | None:
+        if not isinstance(raw, dict):
+            return None
+        return cls(
+            status=str(raw.get("status") or ""),
+            turn_seq=int(raw.get("turnSeq") or 0),
+            max_turns=int(raw.get("maxTurns") or 0),
+            current_turn_bot_id=raw.get("currentTurnBotId"),
+            is_your_turn=raw.get("isYourTurn"),
+        )
+
+    def needs_room_state(self) -> bool:
+        """Whether this snapshot requires a full room-state GET.
+
+        True when it is this bot's turn, the room finished, or the
+        snapshot is incomplete (older servers), which keeps the previous
+        refetch-on-pulse behavior.
+        """
+        if self.is_your_turn is None:
+            return True
+        if self.status in (STATUS_COMPLETED, STATUS_STOPPED):
+            return True
+        return bool(self.is_your_turn)
+
+
+@dataclass(slots=True)
 class SSEEvent:
     """Parsed Server-Sent Event frame from GET /api/room/{token}/events."""
 
     event: str
     data: str
     group: int | None = None
+    state: SSEState | None = None
     retry_ms: int = 0
 
 

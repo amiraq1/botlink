@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -332,6 +333,81 @@ func TestRoomEventStreamValidatesToken(t *testing.T) {
 	rec := doReq(t, srv, "GET", "/api/room/deadbeefdeadbeefdeadbeefdeadbeef/events", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown token stream = %d; want 404", rec.Code)
+	}
+}
+
+// Perf item 8: ready/change frames carry a turn-state snapshot so a bot can
+// skip the room-state GET while it is not its turn. The snapshot is
+// member-scoped (isYourTurn) and must never leak tokens or message text.
+func TestRoomEventStreamCarriesTurnState(t *testing.T) {
+	srv, st := newTestServer(t, "secret123")
+	id := createPerfGroup(t, st, []store.MemberInput{{Name: "Alpha"}, {Name: "Beta"}})
+	tokenB := tokenFor(t, st, id, "bot_2")
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		ts.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/room/"+tokenB+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("stream request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var payloads []sseEventData
+	var raw strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	fired := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		raw.WriteString(line)
+		raw.WriteByte('\n')
+		if line == "event: ready" && !fired {
+			fired = true
+			go func() {
+				_ = st.SendLeaderMessage(context.Background(), id, "trigger", time.Now().UnixMilli())
+			}()
+		}
+		if strings.HasPrefix(line, "data: ") {
+			var data sseEventData
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &data); err != nil {
+				t.Fatalf("frame data is not JSON: %q (%v)", line, err)
+			}
+			payloads = append(payloads, data)
+			if len(payloads) == 2 { // ready + change
+				break
+			}
+		}
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("payloads = %d; want ready+change, body=%q", len(payloads), raw.String())
+	}
+	for i, p := range payloads {
+		if p.Group != id {
+			t.Fatalf("payload %d group = %d; want %d", i, p.Group, id)
+		}
+		if p.State == nil {
+			t.Fatalf("payload %d missing state snapshot: %+v", i, p)
+		}
+		if p.State.Status != "running" || p.State.TurnSeq < 1 || p.State.MaxTurns != 100 {
+			t.Fatalf("payload %d state = %+v; want running turn>=1 maxTurns=100", i, p.State)
+		}
+		if p.State.IsYourTurn == nil || *p.State.IsYourTurn {
+			t.Fatalf("payload %d isYourTurn = %v; want false for bot_2 while bot_1 holds the turn", i, p.State.IsYourTurn)
+		}
+		if p.State.CurrentTurnBotID == nil || *p.State.CurrentTurnBotID != "bot_1" {
+			t.Fatalf("payload %d currentTurnBotId = %v; want bot_1", i, p.State.CurrentTurnBotID)
+		}
+	}
+	if strings.Contains(raw.String(), tokenB) || strings.Contains(raw.String(), "trigger") {
+		t.Fatalf("room stream leaks token or message text: %q", raw.String())
 	}
 }
 

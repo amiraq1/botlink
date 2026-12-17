@@ -129,7 +129,11 @@ Real-time (new):
 | Scheduler precision, 1 s mock delay | **1.0058 s** (no reads involved) |
 | Live smoke test | replying as Alpha advanced 1→3 with Mocky's auto-reply within 1.5 s |
 
-SSE carries only `{"group":<id>}`. Admin streams re-validate the session on every 20 s heartbeat and
+SSE frames carry `{"group":<id>,"state":{status,turnSeq,maxTurns,currentTurnBotId,isYourTurn}}`
+(perf item 8; `isYourTurn` on room streams only, state omitted if the snapshot read fails).
+SDK runners keep waiting on the stream while `isYourTurn` is false instead of re-fetching
+room state every cycle, with the 30 s safety poll preserving presence. Admin streams
+re-validate the session on every 20 s heartbeat and
 close on revocation; streams are capped at 2 minutes and clients reconnect via the `retry:` hint.
 Per-write deadlines via `http.ResponseController` let streams outlive the server's 15 s
 `WriteTimeout`; `Server.Close()` ends streams before graceful shutdown.

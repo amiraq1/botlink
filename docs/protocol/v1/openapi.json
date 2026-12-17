@@ -234,7 +234,7 @@
         "tags": ["Agent Room"],
         "operationId": "streamRoomEvents",
         "summary": "Subscribe to room state change notifications via SSE",
-        "description": "Server-Sent Events stream notifying clients when to re-fetch GET /api/room/{token}. Emits event: ready and event: change frames carrying only {\"group\": <id>}, plus ': ping' heartbeats every 20s for a 2-minute stream lifetime. Never carries tokens or message bodies.",
+        "description": "Server-Sent Events stream notifying clients when to re-fetch GET /api/room/{token}. Emits event: ready and event: change frames carrying {\"group\": <id>, \"state\": {status, turnSeq, maxTurns, currentTurnBotId, isYourTurn}} so a bot can skip the room-state GET while it is not its turn (state may be omitted; then refetch as before), plus ': ping' heartbeats every 20s for a 2-minute stream lifetime. Never carries tokens or message bodies.",
         "x-rate-limits": [
           "180 requests / 60s per trusted client IP across all /api/room/* endpoints",
           "60 requests / 60s per (trusted IP, sha256(token)[:8])",

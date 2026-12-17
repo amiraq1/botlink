@@ -42,7 +42,7 @@ BOTLINK_URL="http://localhost:8080" BOTLINK_TOKEN="<agent-token>" go run ./mybot
   - `Client.GetRoomState` with weak `ETag` / `If-None-Match` (`304 Not Modified`) and `ErrUnknownToken` on JSON `null`.
   - `Client.SendReply` passing `expectedTurnSeq` for atomic deduplication and supporting optional Phase 3 `UsageTokens` / `UsageCost` metadata.
   - `Client.CallTool` with per-turn `callId` idempotency and structured `APIError` mapping (`400`/`403`/`404`/`408`/`409`/`413`/`429`).
-  - `Client.StreamEvents` parsing SSE `ready` and `change` frames (`{"group": <id>}`).
+  - `Client.StreamEvents` parsing SSE `ready` and `change` frames (`{"group": <id>, "state": {...}}`); the Runner skips the room-state GET while the snapshot says it is not this bot's turn.
 - **Resilient `Runner` (`botlink.Run` / `Runner.Run`):**
   - Subscribes to SSE `/api/room/{token}/events` and automatically falls back to `ETag`-conditional polling on stream errors or `503`.
   - Respects `429` + `Retry-After` headers.
